@@ -216,7 +216,28 @@ int main() {
     ID3D12Resource* seen[kRing + 1] = {};
     for (uint32_t frame = 1; frame <= 8; ++frame) {
         fill(src, frame, 0);
-        copy_hudless(ctx, src);  // render thread, before the interface
+        auto* capture = copy_hudless(ctx, src);  // render thread, before the interface
+        if (frame == 1) {
+            CHECK(!capture, "frame 1: unexpected closure view before the ring exists");
+        } else {
+            CHECK(capture, "frame %u: shared slot has no D3D11 closure view", frame);
+            if (capture) {
+                D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
+                capture->GetDesc(&desc);
+                ID3D11Resource* captured = nullptr;
+                capture->GetResource(&captured);
+                CHECK(captured == g_s.hud11[g_s.cur_slot] && desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM,
+                      "frame %u: closure view points to the wrong image or format", frame);
+                captured->Release();
+                ctx->CSSetShaderResources(1, 1, &capture);
+                ID3D11ShaderResourceView* bound = nullptr;
+                ctx->CSGetShaderResources(1, 1, &bound);
+                CHECK(bound == capture, "frame %u: shared closure view cannot be bound", frame);
+                release(bound);
+                ctx->CSSetShaderResources(1, 1, &bound);
+            }
+        }
+        release(capture);
         fill(ui, frame, 0x5A5A5A);
         finish_frame(ctx, ui);   // render thread, end of frame
         int slot = -1;
@@ -252,7 +273,27 @@ int main() {
           "ring does not rotate over %d slots", kRing);
     CHECK(g_s.release12->GetCompletedValue() >= g_s.release_value && g_s.release_value == 7,
           "release fence %llu / %llu", g_s.release12->GetCompletedValue(), g_s.release_value);
-    CHECK(g_s.reused_wait >= 4, "slot reuse waited %llu times", g_s.reused_wait);
+    CHECK(g_s.reused_wait == 0, "completed slot releases still queued %llu waits", g_s.reused_wait);
+
+    // Hold the next slot's release on the D3D12 queue, so reusing it must queue a D3D11 wait.
+    ID3D12Fence* gate = nullptr;
+    CHECK(SUCCEEDED(dev12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate))), "create test fence gate");
+    if (gate) {
+        queue->Wait(gate, 1);
+        g_s.slot_free[g_s.next_slot] = ++g_s.release_value;
+        queue->Signal(g_s.release12, g_s.release_value);
+        fill(src, 9, 0);
+        auto* capture = copy_hudless(ctx, src);
+        CHECK(capture && g_s.reused_wait == 1, "pending slot release did not queue a wait");
+        release(capture);
+        fill(ui, 9, 0x5A5A5A);
+        finish_frame(ctx, ui);
+        int pending_slot = -1;
+        auto* pending_hud = consume(guides, &pending_slot);
+        gate->Signal(1);
+        CHECK(pending_hud && read_back(pending_hud, rb_hud, 9, 0) == 0, "pending slot returned stale image");
+        gate->Release();
+    }
 
     // Resize: new ring, then the next frame opens it on D3D11 again.
     sd.Width = W * 2;
@@ -264,38 +305,17 @@ int main() {
     dev11->CreateTexture2D(&sd, nullptr, &big_ui);
     const uint32_t gen_before = g_s.gen;
     int slot = -1;
-    copy_hudless(ctx, big);
+    auto* resize_capture = copy_hudless(ctx, big);
+    CHECK(!resize_capture, "resize frame: old-size closure view must not be handed out");
+    release(resize_capture);
     finish_frame(ctx, big_ui);
     CHECK(!consume(guides, &slot), "resize frame: old-size texture must not be handed out");
-    copy_hudless(ctx, big);
+    resize_capture = copy_hudless(ctx, big);
+    CHECK(resize_capture, "after resize: shared closure view missing");
+    release(resize_capture);
     finish_frame(ctx, big_ui);
     ID3D12Resource* h2 = consume(guides, &slot);
     CHECK(h2 && h2->GetDesc().Width == W * 2 && g_s.gen == gen_before + 1, "after resize: %p gen %u", h2, g_s.gen);
-
-    // Multiplier from Encore's config (fixed mode) -> numFramesToGenerate, only for DLSSGMode::eOn.
-    g_jsonc_path = L"kcd_test_rtx-encore.jsonc";
-    auto write_jsonc = [](const char* body) {
-        HANDLE h = CreateFileW(L"kcd_test_rtx-encore.jsonc", GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
-        DWORD n;
-        WriteFile(h, body, static_cast<DWORD>(strlen(body)), &n, nullptr);
-        CloseHandle(h);
-    };
-    write_jsonc("{ \"frameGenerationEngine\": \"dlss-fg\" },\n\"frameGeneration\": {\n  \"mode\": \"fixed\",   // c\n"
-                "  \"multiplier\": 4,  // c\n  \"dynamicTargetFrameRate\": 0\n}");
-    CHECK(read_encore_multiplier() == 4, "jsonc fixed 4 -> %d", read_encore_multiplier());
-    write_jsonc("\"frameGeneration\": { \"mode\": \"game\", \"multiplier\": 4 }");
-    CHECK(read_encore_multiplier() == 0, "jsonc game mode must not override");
-    g_fg_multiplier = 3;
-    uint8_t o[0x100] = {};
-    o[kOptMode] = 1;
-    *reinterpret_cast<uint32_t*>(o + kOptFrames) = 1;
-    apply_multiplier(o);
-    CHECK(*reinterpret_cast<uint32_t*>(o + kOptFrames) == 2, "3x -> numFramesToGenerate 2");
-    o[kOptMode] = 0;
-    *reinterpret_cast<uint32_t*>(o + kOptFrames) = 1;
-    apply_multiplier(o);
-    CHECK(*reinterpret_cast<uint32_t*>(o + kOptFrames) == 1, "mode off must stay untouched");
-    DeleteFileW(L"kcd_test_rtx-encore.jsonc");
 
     printf(g_fail ? "encore_uir_interop: %d FAILED\n" : "encore_uir_interop: all checks passed\n", g_fail);
     return g_fail ? 1 : 0;

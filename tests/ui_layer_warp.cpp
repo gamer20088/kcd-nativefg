@@ -14,6 +14,7 @@
 #include <cstdio>
 
 namespace kc {
+namespace overlay { bool visible() { return false; } }
 void logf(const char* fmt, ...) {
     va_list a;
     va_start(a, fmt);
@@ -26,7 +27,7 @@ static State g_test_state;
 State& state() { return g_test_state; }
 namespace encore_uir {
 static bool t_alpha_only;
-void copy_hudless(ID3D11DeviceContext*, ID3D11Resource*) {}
+ID3D11ShaderResourceView* copy_hudless(ID3D11DeviceContext*, ID3D11Resource*) { return nullptr; }
 void finish_frame(ID3D11DeviceContext*, ID3D11Resource*) {}
 bool ui_alpha_only() { return t_alpha_only; }
 void set_fg_suspended(bool) {}
@@ -223,7 +224,28 @@ int main() {
     }
     // UIAlpha variant: the R8 output equals the color+alpha output's alpha.
     kc::encore_uir::t_alpha_only = true;
+    CHECK(g_close_alpha_dense_cs, "dense R8 closure shader unavailable");
+    g_coverage = 1.0f;  // select the dense kernel used on heavily covered frames
+    ctx->CSSetShader(g_close_cs, nullptr, 0);
+    ctx->CSSetUnorderedAccessViews(0, 1, &g_ui_out_uav, nullptr);
+    ctx->CSSetShaderResources(0, 1, &g_ui_srv);
     ID3D11Texture2D* alpha_layer = close_ui_layer(ctx);
+    ID3D11ComputeShader* restored_shader = nullptr;
+    ID3D11UnorderedAccessView* restored_uav = nullptr;
+    ID3D11ShaderResourceView* restored_srv = nullptr;
+    ctx->CSGetShader(&restored_shader, nullptr, nullptr);
+    ctx->CSGetUnorderedAccessViews(0, 1, &restored_uav);
+    ctx->CSGetShaderResources(0, 1, &restored_srv);
+    CHECK(restored_shader == g_close_cs && restored_uav == g_ui_out_uav && restored_srv == g_ui_srv,
+          "closure did not restore the original compute bindings");
+    rel(restored_shader);
+    rel(restored_uav);
+    rel(restored_srv);
+    ID3D11UnorderedAccessView* empty_uav = nullptr;
+    ID3D11ShaderResourceView* empty_srv = nullptr;
+    ctx->CSSetUnorderedAccessViews(0, 1, &empty_uav, nullptr);
+    ctx->CSSetShaderResources(0, 1, &empty_srv);
+    ctx->CSSetShader(nullptr, nullptr, 0);
     kc::encore_uir::t_alpha_only = false;
     CHECK(alpha_layer == g_ui_alpha, "alpha-only mode did not hand over the R8 alpha layer");
     {
@@ -250,6 +272,25 @@ int main() {
     CHECK(alpha_over[0] == alpha_over[1], "UI alpha depends on the scene: %.4f vs %.4f", alpha_over[0],
           alpha_over[1]);
 
+    // Closure can read the same HUD-less image through a different SRV. Overwrite the
+    // fallback pixels to prove they do not affect either opacity or reconstructed UI color.
+    float private_result[4], shared_result[4];
+    read(g_ui_out, private_result);
+    D3D11_TEXTURE2D_DESC capture_desc{};
+    g_hud->GetDesc(&capture_desc);
+    ID3D11Texture2D* capture = nullptr;
+    if (SUCCEEDED(dev->CreateTexture2D(&capture_desc, nullptr, &capture))) {
+        ctx->CopyResource(capture, g_hud);
+        dev->CreateShaderResourceView(capture, nullptr, &g_shared_hud_srv);
+        capture->Release();
+    }
+    CHECK(g_shared_hud_srv, "shared HUD capture view unavailable");
+    ctx->CopyResource(g_hud, fin);
+    close_ui_layer(ctx);
+    read(g_ui_out, shared_result);
+    for (int i = 0; i < 4; ++i)
+        CHECK(shared_result[i] == private_result[i], "shared closure changed channel %d", i);
+
     // Diagnostic dump: valid 24-bit BMPs (8x8: 54-byte header + 8 rows of 24 bytes).
     dump_layers(ctx, L"test");
     for (const wchar_t* n : {L"kcd_uir_final_test.bmp", L"kcd_uir_ui_alpha_test.bmp"}) {
@@ -260,6 +301,7 @@ int main() {
     }
     for (const wchar_t* n : {L"kcd_uir_hudless_test.bmp", L"kcd_uir_ui_color_test.bmp"})
         DeleteFileW(n);
+    rel(g_shared_hud_srv);
 
     printf(g_fail ? "ui_layer_warp: %d FAILED\n" : "ui_layer_warp: all checks passed\n", g_fail);
     return g_fail ? 1 : 0;

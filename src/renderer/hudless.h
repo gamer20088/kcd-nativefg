@@ -29,6 +29,11 @@ void before_draw(ID3D11DeviceContext* ctx, bool fullscreen_tri, UINT count, char
 // interface covers at least `coverage` of the screen (read back 2-3 frames late), or, if `draws` > 0, this frame drew at
 // least `draws` interface draws (same frame).
 void set_menu_suspend(bool on, float coverage, UINT draws);
+// Render thread: a menu covers a live 3D scene (same thresholds as menu_suspend, independent of it), with 3 frames
+// of hysteresis.
+bool menu_over_scene();
+// Render thread: fraction of the screen the interface covered (read back 2-3 frames late; <0 unknown).
+float interface_coverage();
 // After the game's draw: true if it went into the final image during the interface phase. Then, with the hooks'
 // re-entrancy guard held: replay_begin; the same draw call again; replay_end.
 bool should_replay();
@@ -36,5 +41,8 @@ bool replay_begin(ID3D11DeviceContext* ctx);
 void replay_end(ID3D11DeviceContext* ctx);
 // Render thread, at the start of RT_EndFrame (interface drawn, before Present).
 void on_end_frame();
+// Render thread, after on_end_frame: the image the interface was drawn into this frame (the one Encore presents),
+// or null when not tracked. Identity only, no reference.
+ID3D11Resource* final_target(ID3D11DeviceContext** ctx);
 
 }  // namespace kc::hudless

@@ -13,6 +13,7 @@
 #include "core/config.h"
 #include "core/log.h"
 #include "core/state.h"
+#include "upscaler/preset_log.h"
 
 namespace kc::dlss {
 
@@ -24,12 +25,29 @@ static Status g_status;
 static NVSDK_NGX_Parameter* g_params;
 static NVSDK_NGX_Handle* g_feature;
 static Settings g_feature_settings;
-static int g_feature_preset;
+static int g_feature_preset;     // the hint given to the runtime
+static int g_feature_requested;  // config().dlss_preset when the feature was created (E may fall back)
 static bool g_recreate;
 
 Settings& settings() { return g_settings; }
 const Status& status() { return g_status; }
 void request_recreate() { g_recreate = true; }
+
+static PresetLog g_preset_log;  // what the runtime reported for the feature being created
+
+static void reset_preset_log() {
+    g_preset_log = {};
+    g_status.running_preset[0] = 0;
+    g_status.preset_rejected = g_status.preset_overridden = false;
+}
+
+static void parse_preset(const char* m) {
+    if (!parse_preset_line(m, &g_preset_log))
+        return;
+    memcpy(g_status.running_preset, g_preset_log.running, sizeof(g_status.running_preset));
+    g_status.preset_rejected = g_preset_log.rejected;
+    g_status.preset_overridden = g_preset_log.overridden;
+}
 
 static void NVSDK_CONV ngx_log(const char* message, NVSDK_NGX_Logging_Level, NVSDK_NGX_Feature) {
     // NGX lines end with a newline already.
@@ -37,6 +55,44 @@ static void NVSDK_CONV ngx_log(const char* message, NVSDK_NGX_Logging_Level, NVS
     while (n && (message[n - 1] == '\n' || message[n - 1] == '\r'))
         --n;
     logf("ngx: %.*s", (int)n, message);
+    parse_preset(message);
+}
+
+static void set_preset_hints(unsigned preset) {
+    // One preset for every mode: our render size is continuous, the mode is only the nearest match.
+    for (const char* hint : {NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA,
+                             NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraQuality,
+                             NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,
+                             NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced,
+                             NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance,
+                             NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance})
+        NVSDK_NGX_Parameter_SetUI(g_params, hint, preset);
+}
+
+// Asks the runtime itself whether it runs preset E: a temporary Quality feature (1280x720 -> 1920x1080) is
+// created with the hint and released at once; its creation log says which model it used. Once, at NGX init.
+static void probe_cnn(ID3D11DeviceContext* ctx) {
+    constexpr unsigned kPresetE = 5;  // NVSDK_NGX_DLSS_Hint_Render_Preset_E
+    reset_preset_log();
+    set_preset_hints(kPresetE);
+    NVSDK_NGX_DLSS_Create_Params create{};
+    create.Feature.InWidth = 1280;
+    create.Feature.InHeight = 720;
+    create.Feature.InTargetWidth = 1920;
+    create.Feature.InTargetHeight = 1080;
+    create.Feature.InPerfQualityValue = NVSDK_NGX_PerfQuality_Value_MaxQuality;
+    create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_IsHDR;
+    NVSDK_NGX_Handle* probe = nullptr;
+    const NVSDK_NGX_Result r = NGX_D3D11_CREATE_DLSS_EXT(ctx, &probe, g_params, &create);
+    if (probe)
+        NVSDK_NGX_D3D11_ReleaseFeature(probe);
+    const bool ran_e = NVSDK_NGX_SUCCEED(r) && !g_status.preset_rejected && !strcmp(g_status.running_preset, "E");
+    g_status.cnn_e_supported = NVSDK_NGX_FAILED(r) || !g_status.running_preset[0] ? -1 : ran_e ? 1 : 0;
+    logf("dlss: probe preset E (CNN): create 0x%08x, runtime used preset %s%s%s -> %s", r,
+         g_status.running_preset[0] ? g_status.running_preset : "?", g_status.preset_rejected ? " (hint refused)" : "",
+         g_status.preset_overridden ? " (driver override)" : "",
+         g_status.cnn_e_supported == 1 ? "supported" : g_status.cnn_e_supported == 0 ? "NOT supported" : "unknown");
+    reset_preset_log();
 }
 
 // True when the module's version resource says OptiScaler; fills the file version. Reads the resource
@@ -144,7 +200,8 @@ bool ensure(ID3D11DeviceContext* ctx, UINT in_width, UINT in_height, UINT out_wi
     if (!g_status.init_tried) {
         ID3D11Device* device = nullptr;
         ctx->GetDevice(&device);
-        init(device);
+        if (init(device))
+            probe_cnn(ctx);
         device->Release();
     }
     if (!g_status.available)
@@ -156,7 +213,7 @@ bool ensure(ID3D11DeviceContext* ctx, UINT in_width, UINT in_height, UINT out_wi
                 g_settings.is_hdr == g_feature_settings.is_hdr &&
                 g_settings.depth_inverted == g_feature_settings.depth_inverted &&
                 g_settings.mv_jittered == g_feature_settings.mv_jittered &&
-                config().dlss_preset == g_feature_preset;
+                config().dlss_preset == g_feature_requested;
     if (same)
         return true;
 
@@ -166,15 +223,14 @@ bool ensure(ID3D11DeviceContext* ctx, UINT in_width, UINT in_height, UINT out_wi
     }
     g_recreate = false;
     g_feature_settings = g_settings;
-    g_feature_preset = config().dlss_preset;
-    // One preset for every mode: our render size is continuous, the mode is only the nearest match.
-    for (const char* hint : {NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA,
-                             NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraQuality,
-                             NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,
-                             NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced,
-                             NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance,
-                             NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance})
-        NVSDK_NGX_Parameter_SetUI(g_params, hint, static_cast<unsigned>(g_feature_preset));
+    g_feature_requested = g_feature_preset = config().dlss_preset;
+    // E without a confirmed probe: fall back to the default (never ask the runtime for a model it may refuse).
+    if (g_feature_preset == 5 && g_status.cnn_e_supported != 1) {
+        logf("dlss: preset E not confirmed by the runtime probe; using the default model");
+        g_feature_preset = 0;
+    }
+    reset_preset_log();
+    set_preset_hints(static_cast<unsigned>(g_feature_preset));
 
     NVSDK_NGX_DLSS_Create_Params create{};
     create.Feature.InWidth = in_width;
@@ -195,8 +251,10 @@ bool ensure(ID3D11DeviceContext* ctx, UINT in_width, UINT in_height, UINT out_wi
     g_status.in_height = in_height;
     g_status.out_width = out_width;
     g_status.out_height = out_height;
-    logf("dlss: create %ux%u -> %ux%u flags 0x%x preset %d: 0x%08x", in_width, in_height, out_width, out_height,
-         create.InFeatureCreateFlags, g_feature_preset, r);
+    logf("dlss: create %ux%u -> %ux%u flags 0x%x preset %d: 0x%08x; runtime runs preset %s%s%s", in_width, in_height,
+         out_width, out_height, create.InFeatureCreateFlags, g_feature_preset, r,
+         g_status.running_preset[0] ? g_status.running_preset : "?", g_status.preset_rejected ? " (hint refused)" : "",
+         g_status.preset_overridden ? " (driver override)" : "");
     *recreated = g_status.feature_created;
     return g_status.feature_created;
 }
@@ -234,6 +292,7 @@ bool evaluate(ID3D11DeviceContext* ctx, const EvalInputs& in) {
     eval.Feature.pInOutput = in.output;
     eval.pInDepth = in.depth;
     eval.pInMotionVectors = in.motion;
+    eval.pInBiasCurrentColorMask = in.bias;
     eval.InJitterOffsetX = in.jitter_x;
     eval.InJitterOffsetY = in.jitter_y;
     eval.InRenderSubrectDimensions = {in.render_width, in.render_height};

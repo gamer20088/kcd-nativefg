@@ -1,4 +1,5 @@
 #include "renderer/hudless.h"
+#include "ui/overlay.h"
 
 #include <windows.h>
 
@@ -14,7 +15,6 @@
 #include "core/state.h"
 #include "encore/encore_uir.h"
 #include "hooks/d3d11_hooks.h"
-#include "renderer/state_backup.h"
 #include "renderer/taa_dlss.h"
 
 namespace kc::hudless {
@@ -32,7 +32,7 @@ static uint64_t g_frames, g_at_ui, g_at_end, g_replayed, g_replay_skipped;
 static UINT g_ui_draws_frame;               // interface draws into the final image this frame (menu signal)
 
 // UI layer: g_ui collects the replayed draws; at the end of the frame the closure pass writes g_ui_out from it, the
-// final image (copy g_fin) and the HUD-less image (copy g_hud), so that final = out.rgb + (1 - out.a) * hudless holds
+// final image (copy g_fin) and the HUD-less image, so that final = out.rgb + (1 - out.a) * hudless holds
 // for every pixel, whatever blend modes the interface used.
 static ID3D11Texture2D* g_ui;
 static ID3D11RenderTargetView* g_ui_rtv;
@@ -41,7 +41,9 @@ static ID3D11Texture2D* g_ui_out;
 static ID3D11UnorderedAccessView* g_ui_out_uav;
 static ID3D11Texture2D *g_hud, *g_fin;
 static ID3D11ShaderResourceView *g_hud_srv, *g_fin_srv;
+static ID3D11ShaderResourceView* g_shared_hud_srv;  // this frame's capture; retained until closure is queued
 static ID3D11ComputeShader* g_close_cs;
+static ID3D11ComputeShader* g_close_alpha_dense_cs;
 static ID3D11Texture2D* g_ui_alpha;                // R8_UNORM alpha of g_ui_out (UIAlpha variant)
 static ID3D11UnorderedAccessView* g_ui_alpha_uav;
 static ID3D11Buffer* g_cov;                        // closure counter: pixels with alpha >= 0.5
@@ -60,41 +62,64 @@ static const char kCloseCS[] = R"(
 Texture2D<float4> Fin : register(t0);
 Texture2D<float4> Hud : register(t1);
 Texture2D<float4> Ui : register(t2);
+#ifndef KCD_ALPHA_ONLY
 RWTexture2D<unorm float4> OutC : register(u0);
-RWTexture2D<unorm float> OutA : register(u1);   // UIAlpha variant
-RWByteAddressBuffer Count : register(u2);       // [0] = pixels with alpha >= 0.5 (menu coverage)
-void put(uint2 id, float4 v) {
-    OutC[id] = v;
-    OutA[id] = v.a;
-    if (v.a >= 0.5)
-        Count.InterlockedAdd(0, 1);
-}
-[numthreads(8, 8, 1)]
-void main(uint2 id : SV_DispatchThreadID) {
-    uint w, h;
-    OutC.GetDimensions(w, h);
-    if (any(id >= uint2(w, h)))
-        return;
+#endif
+RWTexture2D<unorm float> OutA : register(u1);
+RWByteAddressBuffer Count : register(u2);  // [0] = pixels with alpha >= 0.5
+#ifdef KCD_GROUP_COVERAGE
+groupshared uint groupCoverage;
+#endif
+
+float4 close_pixel(uint2 id) {
+    float4 U = Ui.Load(int3(id, 0));
     float3 F = Fin.Load(int3(id, 0)).rgb;
     float3 H = Hud.Load(int3(id, 0)).rgb;
-    float4 U = Ui.Load(int3(id, 0));
     float3 res = F - (U.rgb + (1.0 - U.a) * H);
     if (max(abs(res.r), max(abs(res.g), abs(res.b))) <= 4.0 / 255.0) {
-        put(id, U);  // the replay explains this pixel (the game's own 8-bit blending rounds a little)
-        return;
+        return U;  // the replay explains this pixel (the game's own 8-bit blending rounds a little)
     }
     if (U.a >= 1.0 / 255.0) {
         // Replayed coverage is the interface's real opacity: keep it, so it never depends on the scene behind (that
         // made multi-layer translucent HUD elements flicker), and only correct the color (additive parts etc.).
-        put(id, float4(clamp(F - (1.0 - U.a) * H, 0.0, 1.0), U.a));
-        return;
+        return float4(clamp(F - (1.0 - U.a) * H, 0.0, 1.0), U.a);
     }
     // No replayed coverage (opaque draw with shader alpha 0, ...): least-squares coverage, then the exact color.
     float3 d = F - U.rgb;
     float hh = dot(H, H);
     float k = hh > 1e-4 ? saturate(dot(d, H) / hh) : 0.0;
     float a = max(1.0 - k, 1.0 / 255.0);  // NVIDIA: alpha must be non-zero wherever there is interface
-    put(id, float4(clamp(F - (1.0 - a) * H, 0.0, 1.0), a));
+    return float4(clamp(F - (1.0 - a) * H, 0.0, 1.0), a);
+}
+
+[numthreads(8, 8, 1)]
+void main(uint2 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
+#ifdef KCD_GROUP_COVERAGE
+    if (lane == 0)
+        groupCoverage = 0;
+    GroupMemoryBarrierWithGroupSync();
+#endif
+    uint w, h;
+    OutA.GetDimensions(w, h);
+    if (all(id < uint2(w, h))) {
+        float4 value = close_pixel(id);
+#ifndef KCD_ALPHA_ONLY
+        OutC[id] = value;
+#endif
+        OutA[id] = value.a;
+        if (value.a >= 0.5) {
+#ifdef KCD_GROUP_COVERAGE
+            InterlockedAdd(groupCoverage, 1);
+#else
+            Count.InterlockedAdd(0, 1);
+#endif
+        }
+    }
+#ifdef KCD_GROUP_COVERAGE
+    GroupMemoryBarrierWithGroupSync();
+    if (lane == 0 && groupCoverage != 0)
+        Count.InterlockedAdd(0, groupCoverage);
+#endif
 }
 )";
 
@@ -238,6 +263,15 @@ static bool ensure_ui(ID3D11DeviceContext* ctx, ID3D11Resource* final_res) {
         rel(code);
         rel(err);
     }
+    if (SUCCEEDED(hr) && !g_close_alpha_dense_cs) {
+        const D3D_SHADER_MACRO macros[] = {{"KCD_ALPHA_ONLY", "1"}, {"KCD_GROUP_COVERAGE", "1"}, {nullptr, nullptr}};
+        ID3DBlob* code = nullptr;
+        if (SUCCEEDED(D3DCompile(kCloseCS, sizeof(kCloseCS) - 1, "kcd_ui_alpha_dense_cs", macros, nullptr, "main",
+                                 "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, nullptr))) {
+            dev->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &g_close_alpha_dense_cs);
+            code->Release();
+        }
+    }
     dev->Release();
     if (FAILED(hr))
         release_ui();
@@ -255,9 +289,11 @@ static bool ensure_ui(ID3D11DeviceContext* ctx, ID3D11Resource* final_res) {
 }
 
 static void begin_interface(ID3D11DeviceContext* ctx) {
-    encore_uir::copy_hudless(ctx, g_final);
+    rel(g_shared_hud_srv);
+    g_shared_hud_srv = encore_uir::copy_hudless(ctx, g_final);
     if (ensure_ui(ctx, g_final)) {
-        ctx->CopyResource(g_hud, g_final);
+        if (!g_shared_hud_srv)
+            ctx->CopyResource(g_hud, g_final);
         const float zero[4] = {};
         ctx->ClearRenderTargetView(g_ui_rtv, zero);
     }
@@ -265,24 +301,44 @@ static void begin_interface(ID3D11DeviceContext* ctx) {
 }
 
 // End of frame: closure pass into g_ui_out (see kCloseCS). Returns the layer to hand over, or null.
-static ID3D11Texture2D* close_ui_layer(ID3D11DeviceContext* ctx) {
+static ID3D11Texture2D* close_ui_layer(ID3D11DeviceContext* ctx, bool capture_colour = false) {
     if (!g_ui || !g_close_cs || !g_final)
         return nullptr;
     ctx->CopyResource(g_fin, g_final);
     {
-        StateBackup backup(ctx);
-        ID3D11ShaderResourceView* srvs[3] = {g_fin_srv, g_hud_srv, g_ui_srv};
-        ctx->CSSetShader(g_close_cs, nullptr, 0);
+        // This dispatch only binds the first three compute resource slots. The closure textures
+        // cannot alias bindings in other stages. Keep the engine's raster state out of the save/restore.
+        ID3D11ComputeShader* saved_shader = nullptr;
+        ID3D11ClassInstance* saved_classes[256] = {};
+        UINT class_count = ARRAYSIZE(saved_classes);
+        ID3D11ShaderResourceView* saved_srvs[3] = {};
+        ID3D11UnorderedAccessView* saved_uavs[3] = {};
+        ctx->CSGetShader(&saved_shader, saved_classes, &class_count);
+        ctx->CSGetShaderResources(0, 3, saved_srvs);
+        ctx->CSGetUnorderedAccessViews(0, 3, saved_uavs);
+        ID3D11ShaderResourceView* srvs[3] = {g_fin_srv, g_shared_hud_srv ? g_shared_hud_srv : g_hud_srv, g_ui_srv};
+        // Previous coverage selects a counting strategy only. Both produce the same opacity and count.
+        const bool alpha_only = encore_uir::ui_alpha_only() && !capture_colour &&
+                                g_coverage >= 0.50f && g_close_alpha_dense_cs;
+        ctx->CSSetShader(alpha_only ? g_close_alpha_dense_cs : g_close_cs, nullptr, 0);
         ctx->CSSetShaderResources(0, 3, srvs);
         const UINT zero[4] = {};
         ctx->ClearUnorderedAccessViewUint(g_cov_uav, zero);
-        ID3D11UnorderedAccessView* uavs[3] = {g_ui_out_uav, g_ui_alpha_uav, g_cov_uav};
+        ID3D11UnorderedAccessView* uavs[3] = {alpha_only ? nullptr : g_ui_out_uav, g_ui_alpha_uav, g_cov_uav};
         ctx->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
         ctx->Dispatch((g_ui_w + 7) / 8, (g_ui_h + 7) / 8, 1);
-        ID3D11ShaderResourceView* null_srvs[3] = {};
-        ID3D11UnorderedAccessView* null_uavs[3] = {};
-        ctx->CSSetShaderResources(0, 3, null_srvs);
-        ctx->CSSetUnorderedAccessViews(0, 3, null_uavs, nullptr);
+        ID3D11UnorderedAccessView* empty[3] = {};
+        ctx->CSSetUnorderedAccessViews(0, 3, empty, nullptr);
+        ctx->CSSetShaderResources(0, 3, saved_srvs);
+        ctx->CSSetUnorderedAccessViews(0, 3, saved_uavs, nullptr);
+        ctx->CSSetShader(saved_shader, saved_classes, class_count);
+        rel(saved_shader);
+        for (UINT i = 0; i < class_count; ++i)
+            rel(saved_classes[i]);
+        for (auto*& view : saved_srvs)
+            rel(view);
+        for (auto*& view : saved_uavs)
+            rel(view);
     }
     // Interface coverage, read back a few frames late without waiting (menu suspension).
     ctx->CopyResource(g_cov_staging[g_cov_next], g_cov);
@@ -479,7 +535,6 @@ void replay_end(ID3D11DeviceContext* ctx) {
 
 // ---- Diagnostics: F10 dumps final, HUD-less and the UI layer (color, alpha) as BMPs next to the DLL ----------------
 static bool g_dump_pending;
-static int g_auto_dump = -1;  // -1 = not yet; 2, 1 = dumping consecutive frames; 0 = done
 
 static void write_bmp(const std::wstring& path, const uint8_t* rgba, UINT pitch, UINT w, UINT h, int channel,
                       bool bgra) {
@@ -550,7 +605,11 @@ static void dump_tex(ID3D11DeviceContext* ctx, ID3D11Texture2D* t, const std::ws
 static void dump_layers(ID3D11DeviceContext* ctx, const wchar_t* tag) {
     const std::wstring t = tag;
     dump_tex(ctx, g_fin, L"final_" + t, -1);
-    dump_tex(ctx, g_hud, L"hudless_" + t, -1);
+    ID3D11Resource* captured = nullptr;
+    if (g_shared_hud_srv)
+        g_shared_hud_srv->GetResource(&captured);
+    dump_tex(ctx, captured ? static_cast<ID3D11Texture2D*>(captured) : g_hud, L"hudless_" + t, -1);
+    rel(captured);
     dump_tex(ctx, g_ui_out, L"ui_color_" + t, -1);
     dump_tex(ctx, g_ui_out, L"ui_alpha_" + t, 3);
     logf("hudless: dumped kcd_uir_{final,hudless,ui_color,ui_alpha}_%ls.bmp (frame %llu, coverage %.1f%%, interface "
@@ -564,6 +623,10 @@ static UINT g_menu_draws;          // 0 = off: interface draws per frame that co
 static UINT g_ui_draws_max_calm;   // largest count on frames that were not menus (calibration, per 3600 frames)
 static bool g_suspended;
 static int g_calm_frames;
+static bool g_menu_over_scene;
+static int g_over_calm;
+bool menu_over_scene() { return g_menu_over_scene; }
+float interface_coverage() { return g_coverage; }
 
 void set_menu_suspend(bool on, float coverage, UINT draws) {
     g_menu_suspend = on;
@@ -572,15 +635,19 @@ void set_menu_suspend(bool on, float coverage, UINT draws) {
 }
 
 static void update_menu_suspend() {
-    if (!g_menu_suspend)
-        return;
     const bool scene = taa_dlss::scene_last_frame();
     // With a 3D scene, a menu needs many interface draws AND most of the screen covered: either signal alone
     // misfired in normal play (330-370 draws at 0-2% coverage in busy scenes; 100% coverage at 120-150 draws),
     // pausing frame generation for 5-17 s. Map and loading screens still pause through "no 3D scene".
     const bool by_draws = g_menu_draws && g_ui_draws_frame >= g_menu_draws;
     const bool by_coverage = g_coverage >= g_menu_coverage;
-    const bool menu = !scene || (g_menu_draws ? (by_draws && by_coverage) : by_coverage);
+    // Clarity's F8 overlay does not count: it withholds the UI inputs instead (encore_uir::set_overlay_open).
+    const bool menu = g_menu_suspend && (!scene || (g_menu_draws ? (by_draws && by_coverage) : by_coverage));
+    // A menu over a live 3D scene (pause menu, inventory), whatever menu_suspend says (taa_dlss's stable menus).
+    const bool over = scene && (g_menu_draws ? (by_draws && by_coverage) : by_coverage);
+    if (over)
+        g_over_calm = 0;
+    g_menu_over_scene = over || (g_menu_over_scene && ++g_over_calm < 3);
     if (!menu && g_ui_draws_frame > g_ui_draws_max_calm)
         g_ui_draws_max_calm = g_ui_draws_frame;
     bool want = g_suspended;
@@ -599,6 +666,13 @@ static void update_menu_suspend() {
     }
 }
 
+ID3D11Resource* final_target(ID3D11DeviceContext** ctx) {
+    if (!g_enabled || !g_ctx || !g_final || g_render_thread != GetCurrentThreadId())
+        return nullptr;
+    *ctx = g_ctx;
+    return g_final;
+}
+
 void on_end_frame() {
     if (!g_enabled)
         return;
@@ -614,24 +688,21 @@ void on_end_frame() {
     }
     if (g_snapped && g_ctx) {
         d3d11::ScopedInside inside;
-        if (ID3D11Texture2D* layer = close_ui_layer(g_ctx)) {
-            encore_uir::finish_frame(g_ctx, layer);
+        if (ID3D11Texture2D* layer = close_ui_layer(g_ctx, g_dump_pending)) {
             if (g_dump_pending) {
                 g_dump_pending = false;
                 dump_layers(g_ctx, L"f10");
-            } else if (g_auto_dump > 0) {
-                // Two consecutive gameplay frames: does the layer itself change between frames (HUD flicker)?
-                dump_layers(g_ctx, g_auto_dump == 2 ? L"a" : L"b");
-                --g_auto_dump;
             }
+            encore_uir::finish_frame(g_ctx, layer);
         }
     }
+    rel(g_shared_hud_srv);
     if (g_trace_frames && --g_trace_frames == 0)
         logf("hudless trace: end (%d draws into the final image)", g_trace_lines);
     // F10: trace the next frame's draws into the final image and dump the layers (diagnostics).
     const bool f10 = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
     static bool f10_was;
-    if ((f10 && !f10_was) || (g_at_ui == 600 && !g_trace_frames && g_snapped)) {
+    if (f10 && !f10_was) {
         g_trace_frames = 1;
         g_trace_lines = 0;
         g_dump_pending = f10;
@@ -639,9 +710,6 @@ void on_end_frame() {
     }
     f10_was = f10;
     encore_uir::on_frame();
-    // Automatic dump once per session: 1200 interface frames in, frame generation on, little interface on screen.
-    if (g_auto_dump < 0 && g_at_ui >= 1200 && !g_suspended && g_coverage >= 0.0f && g_coverage < 0.1f && g_snapped)
-        g_auto_dump = 2;
     update_menu_suspend();
     if (g_last_draw_res != g_final) {
         g_final = g_last_draw_res;  // identity only: no reference, so ResizeBuffers is never blocked

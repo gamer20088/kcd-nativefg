@@ -28,6 +28,13 @@ struct Status {
     // through it, and its menu (Insert) picks DLSS / FSR / XeSS. Empty when absent.
     char optiscaler_module[64] = {};
     char optiscaler_version[32] = {};
+    // What the DLSS runtime reports it runs, from its own log ("Using App hint Preset K", "App hint Preset E is
+    // not available, using title default Preset K", "Using DRS Overridden Preset ..."): not what we asked for.
+    char running_preset[8] = {};  // letter, e.g. "K"; empty until a feature was created
+    bool preset_rejected = false;  // the last create's hint was refused by the runtime
+    bool preset_overridden = false;  // the driver (NVIDIA app / DRS) overrides our hint
+    // Startup probe (one temporary feature per candidate, released at once): -1 unknown, 0 refused, 1 runs it.
+    int cnn_e_supported = -1;  // preset E: the last CNN model, cheaper than the transformer ones on RTX 20/30
 };
 
 struct EvalInputs {
@@ -35,6 +42,7 @@ struct EvalInputs {
     ID3D11Resource* depth = nullptr;   // R32_FLOAT
     ID3D11Resource* motion = nullptr;  // R16G16_FLOAT, scaled to pixels by mv_scale
     ID3D11Resource* output = nullptr;  // UAV-capable
+    ID3D11Resource* bias = nullptr;    // optional R8_UNORM bias-current-colour mask at render resolution
     UINT render_width = 0, render_height = 0;
     float jitter_x = 0.0f, jitter_y = 0.0f;  // render pixels
     float mv_scale_x = 1.0f, mv_scale_y = 1.0f;

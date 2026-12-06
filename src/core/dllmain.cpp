@@ -15,13 +15,21 @@
 #include "core/config.h"
 #include "core/crash.h"
 #include "core/log.h"
+#include "core/nv_drs.h"
 #include "core/proxy.h"
 #include "core/state.h"
+#include "encore/backend.h"
+#include "encore/encore_config.h"
 #include "encore/encore_uir.h"
+#include "renderer/frame_limiter.h"
 #include "game/symbols.h"
+#include "game/renderer.h"
+#include "renderer/canary.h"
+#include "renderer/gpu_timing.h"
 #include "hooks/d3d11_hooks.h"
 #include "hooks/present.h"
 #include "renderer/hudless.h"
+#include "renderer/shader_dump.h"
 #include "renderer/taa_dlss.h"
 #include "renderer/velocity_format.h"
 #include "renderer/velocity_mask.h"
@@ -59,16 +67,30 @@ static DWORD WINAPI init_thread(LPVOID) {
     std::wstring dir = self_dir();
     g_state.mod_dir = dir;
     log_open(dir + L"kcd_clarity.log");
-    logf("kcd-clarity encore-lite %s, pid %lu", KC_VERSION, GetCurrentProcessId());
+    logf("kcd-clarity NativeFG %s, pid %lu", KC_VERSION, GetCurrentProcessId());
     g_state.wine_version = wine_version();
     if (!g_state.wine_version.empty())
         logf("running under Wine %s (Proton)", g_state.wine_version.c_str());
     config_load(dir + L"kcd_clarity.ini");
     taa_dlss::settings().mode = static_cast<taa_dlss::Mode>(config().mode);
     taa_dlss::settings().output = static_cast<taa_dlss::Output>(config().output);
+    taa_dlss::settings().render_scale = render_scale_for(config().dlss_quality);
+    taa_dlss::settings().mip_bias = config().mip_bias;
+    taa_dlss::settings().mip_bias_offset = config().mip_bias_offset;
+    taa_dlss::settings().sky_depth = config().sky_depth;
+    taa_dlss::settings().sky_bias = config().sky_bias;
+    taa_dlss::settings().coarse_shadow_noise = config().coarse_shadow_noise;
+    taa_dlss::settings().temporal_shadow_noise = config().temporal_shadow_noise;
+    canary::settings().clamp = config().edge_clamp;
+    canary::settings().clamp_band = config().clamp_band;
+    shader_dump::configure(dir, config().dump_shaders.c_str());
+    gpu_timing::set_enabled(config().gpu_timing);
     taa_dlss::settings().force_halton = config().force_halton;
     taa_dlss::settings().cut_guard = config().cut_guard;
     taa_dlss::settings().map_fix = config().map_fix;
+    taa_dlss::settings().skip_hidden_dlaa = config().skip_hidden_dlaa;
+    taa_dlss::settings().stable_menus = config().stable_menus;
+    taa_dlss::settings().dlaa_motion_blur = config().dlaa_motion_blur;
     velocity_format::set_enabled(config().velocity16);
     velocity_mask::set_enabled(config().velocity_cleanup);
 
@@ -93,16 +115,19 @@ static DWORD WINAPI init_thread(LPVOID) {
                               static_cast<UINT>(config().encore_menu_draws));
     // uir = 0 with menu_suspend = 1: interface capture only feeds menu detection; DLSS-G keeps estimating the UI itself.
     encore_uir::set_inputs(config().encore_uir);
-    encore_uir::set_fg_multiplier(config().encore_fg_multiplier);
-    encore_uir::set_unlock_mfg(config().encore_unlock_mfg);
+    encore_uir::set_fg_enabled(config().encore_fg_enabled);
     encore_uir::set_options_detour(config().encore_options_detour);
     hudless::set_enabled(config().mode && (config().encore_uir || config().encore_menu_suspend) &&
                          encore_uir::install());
+    encore_config::set_path(encore_uir::jsonc_path());
+    encore::init(config().replace_encore_menu);  // RTX Encore as an invisible backend (encore/backend.h)
+    frame_limiter::configure(config().limiter_fps);
 
     g_state.hooks_installed = install_present_hooks();
-    if (config().map_fix || hudless::enabled())
-        install_end_frame_hook();
-    d3d11::install();  // before the game creates its shaders
+    install_end_frame_hook();
+    if (d3d11::install())
+        game::install_hooks();  // before the game creates its shaders
+    nv_drs::load(L"KingdomCome.exe");  // NVIDIA driver profile, read only (menu and log); after the hooks
     // Installed last: the game may raise and handle its own exceptions during startup.
     install_crash_logger();
     logf("crash logger installed");

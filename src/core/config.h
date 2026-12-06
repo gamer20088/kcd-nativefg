@@ -9,8 +9,24 @@ namespace kc {
 // so every setting is visible to the user.
 struct Config {
     int mode = 1;              // [general] mode: 0 = off (stock game), 1 = feed motion vectors + depth through DLSS
-    int output = 0;            // [general] output: 0 = keep the game's own AA image (SMAA 2TX) on screen,
+    int output = 1;            // [general] output: 0 = keep the game's own AA image (SMAA 2TX) on screen,
                                //                   1 = show the DLAA image instead
+    UINT toggle_key = VK_DELETE;  // [ui] toggle_key: the one key for the interface (Delete, as RTX Encore's own)
+    bool show_on_start = false;
+    bool show_fps = false;
+    bool start_hint = true;    // [ui] start_hint: "Press <menu key> for KCD NativeFG" for a few seconds at launch
+    int dlss_quality = 1;      // 0 DLAA, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance
+    bool mip_bias = true;
+    float mip_bias_offset = 0.0f;
+    float sky_bias = 0.0f;  // [dlss] sky_bias: DLSS bias-current-colour on the sky, 0-1 (experiment, read only)
+    float sky_depth = 1e-4f;  // [dlss] sky_depth: reprojection depth of the sky's motion vectors (0 = former 1e-6)
+    bool coarse_shadow_noise = true;
+    bool temporal_shadow_noise = true;
+    bool edge_clamp = true;
+    float clamp_band = 1.0f;  // [dlss] clamp_band: edge clamp band beyond the sub-rect, fraction of the texture (read only)
+    std::wstring dump_shaders;  // [dlss] dump_shaders: DXBC hashes to write out (diagnostic, read only, empty = off)
+    bool gpu_timing = true;  // [diagnostics] gpu_timing: per-segment GPU timestamps for the F8 statistics
+    bool ui_depth_alignment = true;
     int dlss_preset = 0;       // [dlss] preset: NGX render preset, 0 = DLSS default, 10-13 = J-M
     bool velocity16 = true;    // [dlss] velocity16: object motion vectors at 16 bits (restart to change)
     bool velocity_cleanup = true;  // [dlss] velocity_cleanup: camera motion on occluders (velocity_mask)
@@ -24,14 +40,23 @@ struct Config {
     bool encore_ui_alpha = false;  // [encore] ui_input: 0 = UI color+alpha, 1 = UI alpha only (kBufferTypeUIAlpha)
     bool encore_menu_suspend = true;  // [encore] menu_suspend: no frame generation without 3D scene / in menus
     int encore_menu_coverage = 50;    // [encore] menu_coverage: interface coverage (%) that counts as a menu
-    bool encore_unlock_mfg = false;  // [encore] arch_spoof: report Blackwell to Encore's multiplier gates (failed
-                                     //               experiment 603aef7, not the cap; off)
     bool encore_options_detour = true;  // [encore] options_detour: 1 = detour slDLSSGSetOptions inside sl.dlss_g so
                                         //   Encore keeps sl.dlss_g as its wrapper (6x ceiling); 0 = old pointer swap
-    int encore_fg_multiplier = -1;   // [encore] fg_multiplier: -1 follow rtx-encore.jsonc, 0 Encore's request, 2-6
     int encore_menu_draws = 0;        // [encore] menu_draws: interface draws per frame that count as a menu (0 = off)
+    // KCD NativeFG interface. -1 below = leave the game's / RTX Encore's own setting untouched.
+    int native_aa = -1;               // [general] native_aa: 0 Off, 1 SMAA 1X, 2 SMAA 1TX, 3 SMAA 2TX, 4 FXAA (output 0)
+    bool skip_hidden_dlaa = true;     // [performance] skip_hidden_dlaa: no DLSS inference while its image is not shown
+    bool stable_menus = true;         // [dlss] stable_menus: pause-menu backgrounds without DLSS shimmer
+    bool dlaa_motion_blur = true;     // [dlss] dlaa_motion_blur: keep the game's motion blur under DLAA
+    bool encore_fg_enabled = true;    // [encore] fg_enabled: frame generation on (Clarity's switch)
+    bool replace_encore_menu = true;  // [ui] replace_encore_menu: 1 = RTX Encore runs as an invisible backend (no menu,
+                                      //   overlay or shortcuts; encore/backend.h); 0 = recovery: Encore's UI back
+    UINT fg_toggle_key = 0;           // [ui] fg_toggle_key: frame generation on/off (0 = none)
+    int fps_corner = 0;               // [ui] fps_corner: 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right
+    int limiter_fps = 0;              // [limiter] fps: frames on screen per second (presented with FG), 0 = off
 };
 
+float render_scale_for(int quality);
 Config& config();
 void config_load(const std::wstring& path);
 void config_save();

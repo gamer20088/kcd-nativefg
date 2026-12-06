@@ -1,5 +1,32 @@
 # Changelog
 
+## v2.0.0
+
+**KCD NativeFG now has its own in-game menu and controls RTX Encore in the background.**
+
+- **In-game menu on Delete**, in four tabs (Graphics, Frame Generation, Display, Advanced). Settings save
+  automatically, and settings that need a restart are marked. A "Press Delete for KCD NativeFG" hint shows for a few
+  seconds at launch (Advanced > Controls turns it off). The menu works from the title screen on.
+- **RTX Encore as a hidden backend.** Frame generation mode, multiplier and quality options are set in the NativeFG
+  menu. RTX Encore's own menu, overlay, shortcuts and start-up banner are hidden; KCD NativeFG sets the RTX Encore
+  options it needs in `rtx-encore.jsonc` at start and keeps a backup of the file. `[ui] replace_encore_menu=0` brings
+  RTX Encore's menu back.
+- **Fixed and Dynamic frame generation** from the menu: Fixed 2x to 6x (5x and 6x experimental), or Dynamic with a
+  target frame rate. Fixes 3x and above running at 2x.
+- **DLSS upscaling and DLAA.** Anti-aliasing can be the game's own modes, DLAA, or DLSS at Quality, Balanced,
+  Performance or Ultra Performance, with a DLSS model choice and the running model shown. DLAA is now the default
+  on-screen image (`[general] output=1`; was 0).
+- **Image:** stable pause-menu backgrounds without DLSS shimmer, the game's motion blur kept under DLAA, sharper
+  textures (mip bias), sky motion vectors fixed, inventory portrait alignment under DLSS.
+- **Performance:** no DLSS inference while its image isn't shown, a cheaper edge clamp at screen borders, coarse and
+  temporal shadow-noise options.
+- **Display:** frame rate limiter (counts generated frames), NVIDIA Reflex, V-Sync override, FPS counter, and a read-only
+  view of the game's NVIDIA driver profile (V-Sync, G-SYNC, frame cap). Driver settings are never changed.
+- **Diagnostics:** GPU timing per frame segment, backend status and a log line for every feature that is off and why.
+- Removed: `[encore] fg_multiplier` and `[encore] arch_spoof` (the multiplier is now set in the menu).
+- Installer: defaults to v2.0.0. The release no longer ships a `kcd_clarity.ini`; the mod writes one with its defaults
+  on first start, and `-Action Update` keeps yours.
+
 ## v1.2.0 (2026-11-25)
 
 - **Higher multipliers in RTX Encore's own menu.** v1.0.0 and v1.1.0 redirected RTX Encore's `slDLSSGSetOptions`

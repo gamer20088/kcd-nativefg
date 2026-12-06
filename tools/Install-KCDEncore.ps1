@@ -5,7 +5,7 @@
 .DESCRIPTION
     Install   Downloads RTX Encore 2.5.0 and NVIDIA Streamline SDK 2.14.16 from their official GitHub releases,
               verifies every hash, downloads this add-on's release, backs up what it replaces and installs
-              into Bin\Win64. Writes the saved profiles (kcd_clarity.ini, rtx-encore.jsonc).
+              into Bin\Win64. Writes kcd_clarity.ini / rtx-encore.jsonc only if the release includes them.
     Update    Same, but keeps the existing configuration files.
     Rollback  Undoes the last Install/Update (restores replaced files, removes files it added).
     Uninstall Removes every file this installer owns (only if unchanged since it installed it) and restores what was
@@ -16,7 +16,7 @@
 
 .EXAMPLE
     .\Install-KCDEncore.ps1                      # install, game folder found through Steam
-    .\Install-KCDEncore.ps1 -Action Update -Release v1.0.0   
+    .\Install-KCDEncore.ps1 -Action Update -Release v1.2.0
     .\Install-KCDEncore.ps1 -Action Rollback
     .\Install-KCDEncore.ps1 -Action Uninstall
 #>
@@ -25,7 +25,7 @@ param(
     [ValidateSet('Install', 'Update', 'Rollback', 'Uninstall', 'Status')]
     [string]$Action = 'Install',
     [string]$GameDir,                                   # ...\KingdomComeDeliverance (auto-detected if omitted)
-    [string]$Release = 'v1.2.0',                        # this add-on's GitHub release tag
+    [string]$Release = 'v2.0.0',                        # this add-on's GitHub release tag
     [string]$Repo = 'gamer20088/kcd-nativefg',
     [string]$ModDir,                                    # local folder with dinput8.dll (+ profiles) instead of gh
     [string]$CacheDir = (Join-Path $env:LOCALAPPDATA 'KCDEncore\cache'),

@@ -11,6 +11,7 @@
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_defs_dlssg.h>
 
+#include <algorithm>
 #include <atomic>
 #include <iterator>
 #include <cstring>
@@ -46,15 +47,6 @@ static const uint8_t kInputCopyPrologue[] = {0x40, 0x55, 0x53, 0x56, 0x57, 0x41,
 static const uint8_t kOptionsLoadBytes[] = {0x48, 0x8B, 0x05, 0xC9, 0x25, 0x1E, 0x01};
 static const uint8_t kSetTagCallBytes[] = {0xFF, 0x15, 0x91, 0x14, 0x1E, 0x01};  // call [rip+0x11E1491]
 static const uint8_t kCallRax[] = {0xFF, 0xD0};
-// Encore's graphics-API probe (movzx eax, byte [rip+...]; ret). Encore allows multipliers above 2x only when it
-// returns 4 (or two other API checks pass); on this DX11 route it does not, so every multiplier cap below is 2:
-//   0x115930 request callback (0x11E7C88), 0x0B4785 menu maximum (greys out 3x-6x), 0x13839E / 0x1392B9 runtime
-//   maximum, 0x0F5CDD DLSS-G generated-frame count, 0x0BDED4 "capped to native 2x". Dynamic MFG sites are left alone.
-constexpr uintptr_t kApiProbeRva = 0x1B3310;
-static const uint8_t kApiProbeBytes[] = {0x0F, 0xB6, 0x05, 0x19, 0xF4, 0x76, 0x01, 0xC3};
-constexpr uintptr_t kMfgGateReturnRvas[] = {0x115935, 0x0B478A, 0x1383A3, 0x1392BE, 0x0F5CE2, 0x0BDED9};
-constexpr uint8_t kMfgApi = 4;
-
 // sl::DLSSGOptions (Streamline 2.x, as Encore's own option dumper at 0xC4470 reads it).
 constexpr uint32_t kDlssgOptionsGuid[4] = {0xFAC5F1CB, 0x4F362DFD, 0x9E3AE6A1, 0xC5565286};
 constexpr size_t kOptGuid = 0x08, kOptVersion = 0x18, kOptFlags = 0x28, kOptHudlessFormat = 0x54, kOptUiFormat = 0x58,
@@ -85,47 +77,18 @@ using SetTagFn = int(__fastcall*)(const void* frame, const void* viewport, const
 static uintptr_t g_base;
 static bool g_active;
 static InputCopyFn o_input_copy;
-using ApiProbeFn = uint8_t(__fastcall*)();
-static ApiProbeFn o_api_probe;
-static bool g_unlock_mfg = false;  // [encore] arch_spoof
-static std::atomic<uint32_t> g_unlock_hits;
-static std::atomic<uint32_t> g_site_hits[6];
-
-void set_unlock_mfg(bool on) { g_unlock_mfg = on; }
 static bool g_options_detour = true;  // [encore] options_detour
 void set_options_detour(bool on) { g_options_detour = on; }
 
-// Only the multiplier-cap call sites see the MFG-capable answer; every other Encore caller gets the real one.
-static uint8_t __fastcall hk_api_probe() {
-    const uint8_t v = o_api_probe();
-    if (!g_unlock_mfg || v == kMfgApi)
-        return v;
-    const uintptr_t ra = reinterpret_cast<uintptr_t>(_ReturnAddress()) - g_base;
-    for (size_t i = 0; i < std::size(kMfgGateReturnRvas); ++i) {
-        if (ra == kMfgGateReturnRvas[i]) {
-            ++g_unlock_hits;
-            if (++g_site_hits[i] == 1)  // first hit per site
-                logf("encore_uir: multiplier cap at +0x%llx lifted (GPU architecture %u)",
-                     (unsigned long long)(kMfgGateReturnRvas[i] - 5), v);
-            return kMfgApi;
-        }
-    }
-    return v;
-}
 static std::atomic<SetOptionsFn> g_real_set_options;
 static bool g_menu_detection = true;  // [encore] menu_detection
 static bool g_inputs = true;          // [encore] uir: hand HUD-less/UI to DLSS-G and enable UIR (0 = suspension only)
 static bool g_alpha_only;             // [encore] ui_input = alpha: kBufferTypeUIAlpha (R8) instead of color+alpha
 static std::atomic<bool> g_suspended;  // frame generation suspended (menus): options mode forced to eOff
-// [encore] fg_multiplier: -1 = rtx-encore.jsonc frameGeneration.multiplier (fixed mode), 0 = Encore's request as is,
-// 2..6 = this multiplier. Encore 2.5.0 caps its DX11 present route at 2x (maximum=2; COMPATIBILITY.md "DirectX 11:
-// DLSS MFG ... unavailable"); its DLSS-G backend is D3D12 with sl.dlss_g/nvngx_dlssg patched to 6x.
-static int g_fg_setting = -1;
-static std::atomic<int> g_fg_multiplier{0};  // effective: 0 = no override
+static std::atomic<bool> g_menu_paused;  // reason 1: a game menu, map or loading screen (hudless)
+static std::atomic<bool> g_user_off;     // reason 2: turned off in Clarity's interface
 static std::wstring g_jsonc_path;
-static FILETIME g_jsonc_time;
-
-void set_fg_multiplier(int m) { g_fg_setting = m; }
+static bool g_track_menu;  // Encore's menu is attached this session (encore_backend)
 
 // RTX Encore's own menu is drawn after our HUD-less/UI capture, so DLSS-G would recompose our UI over frames that
 // lack it and the menu would look half transparent. While it is open we hand DLSS-G no HUD-less/UI image.
@@ -151,24 +114,49 @@ static int read_encore_menu_key() {
 }
 
 bool encore_menu_open() { return g_encore_menu_open.load(); }
+// Clarity's F8 overlay, drawn after the UI layer is closed: like Encore's own menu, its frames go to DLSS-G
+// without HUD-less/UI inputs (frame generation keeps running and interpolates the whole image).
+static std::atomic<bool> g_overlay_open;
+// DLSS-G evaluations (one per generated frame) and the frame counts DLSS-G was last asked for.
+static std::atomic<uint64_t> g_fg_evals;
+static std::atomic<unsigned> g_fg_mfc, g_fg_mfc_max;
+FgStats fg_stats() {
+    FgStats f;
+    f.active = g_active;
+    if (!g_active)
+        return f;
+    f.suspended = g_suspended.load();
+    f.menu_paused = g_menu_paused.load();
+    f.user_off = g_user_off.load();
+    f.encore_menu = g_encore_menu_open.load();
+    f.overlay = g_overlay_open.load();
+    f.runtime_max = static_cast<int>(*reinterpret_cast<const uint32_t*>(g_base + 0x11CAEC0));
+    f.generated_per_frame = g_fg_mfc.load(std::memory_order_relaxed);
+    f.generated_max = g_fg_mfc_max.load(std::memory_order_relaxed);
+    f.evaluations = g_fg_evals.load(std::memory_order_relaxed);
+    return f;
+}
+
+void set_overlay_open(bool open) {
+    if (g_overlay_open.exchange(open) != open)
+        logf("encore_uir: Clarity overlay %s: HUD-less/UI inputs %s", open ? "drawn" : "closed",
+             open ? "paused (frame generation continues)" : "resumed");
+}
 
 // Diagnostics (read-only): the Encore values that decide the multiplier limit, logged when they change.
 //   0x1922361 D157 midpoint-fix qualification (pre-Blackwell MFG), 0x11CAEC0 runtime maximum factor,
 //   0x11D4F80 menu capability struct (+0 route, +8 maximum factor the menu offers).
 static void log_encore_mfg_state() {
-    static uint32_t last[5] = {~0u, ~0u, ~0u, ~0u, ~0u};
-    const uint32_t now[5] = {*reinterpret_cast<const uint8_t*>(g_base + 0x1922361),
+    static uint32_t last[4] = {~0u, ~0u, ~0u, ~0u};
+    const uint32_t now[4] = {*reinterpret_cast<const uint8_t*>(g_base + 0x1922361),
                              *reinterpret_cast<const uint32_t*>(g_base + 0x11CAEC0),
                              *reinterpret_cast<const uint32_t*>(g_base + 0x11D4F80),
-                             *reinterpret_cast<const uint32_t*>(g_base + 0x11D4F88),
-                             g_unlock_hits.load() ? 1u : 0u};
+                             *reinterpret_cast<const uint32_t*>(g_base + 0x11D4F88)};
     if (memcmp(now, last, sizeof(now)) == 0)
         return;
     memcpy(last, now, sizeof(now));
-    logf("encore_uir: Encore MFG state: midpoint-fix %u, runtime maximum %u, menu route %u, menu maximum %u, "
-         "gate sites hit %u/%u/%u/%u/%u/%u", now[0], now[1], now[2], now[3], g_site_hits[0].load(),
-         g_site_hits[1].load(), g_site_hits[2].load(), g_site_hits[3].load(), g_site_hits[4].load(),
-         g_site_hits[5].load());
+    logf("encore_uir: Encore MFG state: midpoint-fix %u, runtime maximum %u, menu route %u, menu maximum %u", now[0],
+         now[1], now[2], now[3]);
 }
 
 // Encore's menu visibility: the byte SetMenuVisible (0x3FE6A0) writes with xchg and every UI backend reads before
@@ -211,64 +199,6 @@ static void update_encore_menu() {
         logf("encore_uir: RTX Encore menu %s: HUD-less/UI inputs %s%s", open ? "visible" : "hidden",
              open ? "paused (DLSS-G interpolates the full frame)" : "resumed",
              g_suspended.load() ? "; frame generation paused for a game menu" : "");
-}
-
-// Reads frameGeneration.mode / multiplier from Encore's own config. 0 unless mode is "fixed".
-static int read_encore_multiplier() {
-    HANDLE h = CreateFileW(g_jsonc_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                           OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE)
-        return 0;
-    std::string text(64 * 1024, '\0');
-    DWORD n = 0;
-    ReadFile(h, text.data(), static_cast<DWORD>(text.size()), &n, nullptr);
-    CloseHandle(h);
-    text.resize(n);
-    const size_t fg = text.find("\"frameGeneration\"");
-    if (fg == std::string::npos)
-        return 0;
-    auto value_after = [&](const char* key) -> std::string {
-        size_t k = text.find(key, fg);
-        if (k == std::string::npos)
-            return {};
-        size_t c = text.find(':', k);
-        size_t s = text.find_first_not_of(" \t\"", c + 1);
-        size_t e = text.find_first_of(",\"\r\n /", s);
-        return s == std::string::npos ? std::string() : text.substr(s, e - s);
-    };
-    if (value_after("\"mode\"") != "fixed")
-        return 0;
-    const int m = atoi(value_after("\"multiplier\"").c_str());
-    return m >= 2 && m <= 6 ? m : 0;
-}
-
-// Render thread, once per frame: picks up multiplier changes made in Encore's menu (it saves rtx-encore.jsonc).
-static bool refresh_multiplier() {
-    int m = g_fg_setting >= 2 ? g_fg_setting : 0;
-    if (g_fg_setting == -1) {
-        WIN32_FILE_ATTRIBUTE_DATA a{};
-        if (!GetFileAttributesExW(g_jsonc_path.c_str(), GetFileExInfoStandard, &a))
-            return false;
-        if (CompareFileTime(&a.ftLastWriteTime, &g_jsonc_time) == 0)
-            return false;
-        g_jsonc_time = a.ftLastWriteTime;
-        m = read_encore_multiplier();
-    }
-    if (g_fg_multiplier.exchange(m) == m)
-        return false;
-    logf("encore_uir: frame generation multiplier %dx%s", m ? m : 0,
-         m ? " requested from DLSS-G" : " (Encore's own request)");
-    return true;
-}
-
-static void apply_multiplier(uint8_t* p) {
-    const int m = g_fg_multiplier.load();
-    uint32_t mode;
-    memcpy(&mode, p + kOptMode, sizeof(mode));
-    if (m < 2 || mode != 1)  // only for DLSSGMode::eOn
-        return;
-    const uint32_t frames = static_cast<uint32_t>(m - 1);
-    memcpy(p + kOptFrames, &frames, sizeof(frames));
 }
 
 void set_ui_alpha_only(bool on) { g_alpha_only = on; }
@@ -328,6 +258,7 @@ struct Shared {
     UINT64 consumed = 0;
     // D3D11 side (render thread).
     ID3D11Texture2D* hud11[kRing] = {};
+    ID3D11ShaderResourceView* hud_srv11[kRing] = {};
     ID3D11Texture2D* ui11[kRing] = {};
     ID3D11Fence* ready11 = nullptr;
     ID3D11Fence* release11 = nullptr;
@@ -477,7 +408,6 @@ static void resend_options_if_needed(const void* viewport) {
     memcpy(opts, g_s.last_opts, sizeof(opts));
     opts[kOptUir] = kSlTrue;
     patch_flags(opts);
-    apply_multiplier(opts);
     apply_suspension(opts);
     memcpy(opts + kOptHudlessFormat, &hud, sizeof(hud));
     memcpy(opts + kOptUiFormat, &ui, sizeof(ui));
@@ -490,7 +420,22 @@ static void resend_options_if_needed(const void* viewport) {
 
 // Render thread (the thread Encore sets options on in KCD): suspend or resume frame generation by re-sending
 // Encore's last present-route options with mode eOff (resources retained) or with Encore's own mode.
+// Two independent reasons: a game menu / map / loading screen (hudless) and the user's own switch (Clarity's
+// interface). Frame generation runs only when neither holds.
+static void update_suspension();
 void set_fg_suspended(bool on) {
+    g_menu_paused = on;
+    update_suspension();
+}
+void set_fg_enabled(bool on) {
+    if (g_user_off.exchange(!on) != !on)
+        logf("encore_uir: frame generation %s in Clarity's interface", on ? "enabled" : "turned off");
+    update_suspension();
+}
+bool fg_enabled() { return !g_user_off.load(); }
+
+static void update_suspension() {
+    const bool on = g_menu_paused.load() || g_user_off.load();
     if (!g_active || g_suspended.exchange(on) == on)
         return;
     std::lock_guard lock(g_s.m);
@@ -502,7 +447,6 @@ void set_fg_suspended(bool on) {
     }
     alignas(16) uint8_t opts[sizeof(g_s.last_opts)];
     memcpy(opts, g_s.last_opts, sizeof(opts));
-    apply_multiplier(opts);
     apply_suspension(opts);
     uint32_t mode;
     memcpy(&mode, opts + kOptMode, sizeof(mode));
@@ -510,25 +454,13 @@ void set_fg_suspended(bool on) {
     logf("encore_uir: frame generation %s: DLSS-G options mode %u -> %d", on ? "suspended" : "resumed", mode, r);
 }
 
-// Render thread, once per frame (hudless::on_end_frame): apply a changed multiplier by re-sending Encore's last options.
+// Render thread, once per frame (hudless::on_end_frame).
 void on_frame() {
-    if (g_active) {
+    if (!g_active)
+        return;
+    if (g_track_menu)  // only while Encore's menu module is attached
         update_encore_menu();
-        log_encore_mfg_state();
-    }
-    if (!g_active || !refresh_multiplier() || g_suspended.load())
-        return;
-    std::lock_guard lock(g_s.m);
-    SetOptionsFn real = g_real_set_options.load();
-    if (!g_s.have_opts || !real)
-        return;
-    alignas(16) uint8_t opts[sizeof(g_s.last_opts)];
-    memcpy(opts, g_s.last_opts, sizeof(opts));
-    apply_multiplier(opts);
-    uint32_t frames;
-    memcpy(&frames, opts + kOptFrames, sizeof(frames));
-    const int r = real(reinterpret_cast<const void*>(g_base + kViewportRva), opts);
-    logf("encore_uir: DLSS-G options re-sent with numFramesToGenerate %u: %d", frames, r);
+    log_encore_mfg_state();
 }
 
 // Present thread, inside the present trial, before Encore's tag copies. Returns this frame's HUD-less texture (and
@@ -566,14 +498,16 @@ static ID3D12Resource* consume(void* guides, int* ui_slot) {
         ++g_s.missing;
         return nullptr;
     }
-    ID3D12CommandQueue* queue = nullptr;
-    if (FAILED(queue_unk->QueryInterface(IID_PPV_ARGS(&queue))))
-        return nullptr;
-    HRESULT hr = queue->Wait(g_s.ready12, g_s.ready_value);
-    queue->Release();
-    if (FAILED(hr)) {
-        ++g_s.missing;
-        return nullptr;
+    if (g_s.ready12->GetCompletedValue() < g_s.ready_value) {
+        ID3D12CommandQueue* queue = nullptr;
+        if (FAILED(queue_unk->QueryInterface(IID_PPV_ARGS(&queue))))
+            return nullptr;
+        const HRESULT hr = queue->Wait(g_s.ready12, g_s.ready_value);
+        queue->Release();
+        if (FAILED(hr)) {
+            ++g_s.missing;
+            return nullptr;
+        }
     }
     g_s.consumed = g_s.ready_value;
     ++g_s.tagged;
@@ -637,6 +571,7 @@ static bool open11(ID3D11DeviceContext* ctx) {
     if (!g_s.hud12[0] || !g_s.ready_h)
         return false;
     for (int i = 0; i < kRing; ++i) {
+        release(g_s.hud_srv11[i]);
         release(g_s.hud11[i]);
         release(g_s.ui11[i]);
     }
@@ -651,6 +586,8 @@ static bool open11(ID3D11DeviceContext* ctx) {
         hr = dev->QueryInterface(IID_PPV_ARGS(&dev5));
     for (int i = 0; i < kRing && SUCCEEDED(hr); ++i) {
         hr = dev1->OpenSharedResource1(g_s.hud_h[i], IID_PPV_ARGS(&g_s.hud11[i]));
+        if (SUCCEEDED(hr))
+            dev->CreateShaderResourceView(g_s.hud11[i], nullptr, &g_s.hud_srv11[i]);  // optional
         if (SUCCEEDED(hr))
             hr = dev1->OpenSharedResource1(g_s.ui_h[i], IID_PPV_ARGS(&g_s.ui11[i]));
     }
@@ -681,42 +618,51 @@ static bool open11(ID3D11DeviceContext* ctx) {
     return true;
 }
 
-void copy_hudless(ID3D11DeviceContext* ctx, ID3D11Resource* src) {
-    if (!g_active || !g_inputs || g_encore_menu_open.load() || !ctx || !src)
-        return;
+ID3D11ShaderResourceView* copy_hudless(ID3D11DeviceContext* ctx, ID3D11Resource* src) {
+    if (!g_active || !g_inputs || g_encore_menu_open.load() || g_overlay_open.load() || !ctx || !src)
+        return nullptr;
     ID3D11Texture2D* tex = nullptr;
     if (FAILED(src->QueryInterface(IID_PPV_ARGS(&tex))))
-        return;
+        return nullptr;
     D3D11_TEXTURE2D_DESC d;
     tex->GetDesc(&d);
     tex->Release();
     DXGI_FORMAT f = typed(d.Format);
     if (f == DXGI_FORMAT_UNKNOWN || d.SampleDesc.Count != 1 || d.ArraySize != 1 || d.MipLevels != 1)
-        return;
+        return nullptr;
     std::lock_guard lock(g_s.m);
     if (g_s.broken)
-        return;
+        return nullptr;
     g_s.want_w = d.Width;
     g_s.want_h = d.Height;
     g_s.want_fmt = f;
     g_s.cur_slot = -1;
     if (!g_s.hud12[0] || g_s.have_w != d.Width || g_s.have_h != d.Height || g_s.have_fmt != f || !open11(ctx))
-        return;  // the present thread (re)creates the ring
-    ID3D11DeviceContext4* ctx4 = nullptr;
-    if (FAILED(ctx->QueryInterface(IID_PPV_ARGS(&ctx4))))
-        return;
+        return nullptr;  // the present thread (re)creates the ring
     const int slot = g_s.next_slot;
-    if (g_s.slot_free[slot]) {
-        ctx4->Wait(g_s.release11, g_s.slot_free[slot]);  // Streamline's copy of this slot's last use is done
+    if (g_s.slot_free[slot] && g_s.release11->GetCompletedValue() < g_s.slot_free[slot]) {
+        ID3D11DeviceContext4* ctx4 = nullptr;
+        if (FAILED(ctx->QueryInterface(IID_PPV_ARGS(&ctx4))))
+            return nullptr;
+        const HRESULT hr = ctx4->Wait(g_s.release11, g_s.slot_free[slot]);
+        ctx4->Release();
+        if (FAILED(hr))
+            return nullptr;
         ++g_s.reused_wait;
     }
-    ctx4->Release();
     ctx->CopyResource(g_s.hud11[slot], src);
     g_s.cur_slot = slot;
+    // UI closure compares raw encoded values. Keep its private UNORM copy for typed sRGB input.
+    if (f == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || f == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)
+        return nullptr;
+    auto* view = g_s.hud_srv11[slot];
+    if (view)
+        view->AddRef();
+    return view;
 }
 
 void finish_frame(ID3D11DeviceContext* ctx, ID3D11Resource* ui) {
-    if (!g_active || !g_inputs || g_encore_menu_open.load() || !ctx || !ui)
+    if (!g_active || !g_inputs || g_encore_menu_open.load() || g_overlay_open.load() || !ctx || !ui)
         return;
     std::lock_guard lock(g_s.m);
     if (g_s.broken || g_s.cur_slot < 0 || g_s.gen11 != g_s.gen)
@@ -793,7 +739,6 @@ static int __fastcall hk_set_options(const void* viewport, void* options) {
                 g_s.sent_hud_fmt = hud;
                 g_s.sent_ui_fmt = hud ? ui : 0;
             }
-            apply_multiplier(p);
             apply_suspension(p);
             uint64_t n = ++g_options_patched;
             if (n <= 8)
@@ -849,6 +794,9 @@ static NVSDK_NGX_Result __cdecl hk_ngx_eval(ID3D12GraphicsCommandList* list, con
             p->Get(NVSDK_NGX_DLSSG_Parameter_MultiFrameCount, &frames);
             p->Get(NVSDK_NGX_DLSSG_Parameter_MultiFrameCountMax, &frames_max);
             const int uir = get_uir(p);
+            g_fg_evals.fetch_add(1, std::memory_order_relaxed);
+            g_fg_mfc.store(frames, std::memory_order_relaxed);
+            g_fg_mfc_max.store(frames_max, std::memory_order_relaxed);
             static int last = -100;
             static uint64_t n;
             const int key = (hud ? 1 : 0) | (ui ? 2 : 0) | (ui_alpha ? 1024 : 0) | ((uir & 0xFF) << 2) |
@@ -882,10 +830,77 @@ static bool hook_ngx() {
     return true;
 }
 
+// ---- Hidden DLAA: keep Encore's capture, skip the inference ---------------------------------------------------------
+// Encore reads the game's motion vectors and depth from our D3D11 DLSS call: it hooks _nvngx.dll's
+// NVSDK_NGX_D3D11_EvaluateFeature(_C) (installer 0x14EC40; hooks 0x0DA010 / 0x0DB8A0) and, after its own capture,
+// calls the real function through its trampolines at 0x18DA890 / 0x18DA898 (call sites 0x6FE33 / 0x6FD79, then its
+// completion callback with the result). With the game's own AA on screen the DLAA output is never shown, so the
+// inference (~1 ms at 1440p on Ampere) is pure cost. We put a pass-through under Encore's hook: Encore still sees and
+// captures every call; only the inference is skipped while requested, and the call reports success.
+constexpr uintptr_t kNgxTrampolineRvas[2] = {0x18DA890, 0x18DA898};
+constexpr uintptr_t kNgxTrampolineCallRvas[2] = {0x6FE33, 0x6FD79};  // FF 15 rel32 -> the trampoline slot
+using Ngx11EvalFn = NVSDK_NGX_Result(__cdecl*)(void* ctx, const void* handle, const void* params, void* callback);
+static std::atomic<Ngx11EvalFn> g_ngx11_real[2];
+static std::atomic<bool> g_skip_sr;
+static std::atomic<uint64_t> g_sr_skipped, g_sr_passed;
+static int g_ngx11_state;  // 0 untried, 1 guards ok, -1 guards differ
+
+template <int I>
+static NVSDK_NGX_Result __cdecl hk_ngx11_eval(void* ctx, const void* handle, const void* params, void* callback) {
+    if (g_skip_sr.load(std::memory_order_relaxed)) {
+        g_sr_skipped.fetch_add(1, std::memory_order_relaxed);
+        return NVSDK_NGX_Result_Success;
+    }
+    g_sr_passed.fetch_add(1, std::memory_order_relaxed);
+    return g_ngx11_real[I].load()(ctx, handle, params, callback);
+}
+
+// Render thread, before each of our DLSS evaluations: (re)inserts the pass-through if Encore (re)created its hooks.
+bool ensure_sr_passthrough() {
+    if (!g_active || g_ngx11_state < 0)
+        return false;
+    if (g_ngx11_state == 0) {
+        bool ok = true;
+        for (int i = 0; i < 2; ++i) {
+            const auto* p = reinterpret_cast<const uint8_t*>(g_base + kNgxTrampolineCallRvas[i]);
+            int32_t rel;
+            memcpy(&rel, p + 2, sizeof(rel));
+            ok = ok && p[0] == 0xFF && p[1] == 0x15 && kNgxTrampolineCallRvas[i] + 6 + rel == kNgxTrampolineRvas[i];
+        }
+        g_ngx11_state = ok ? 1 : -1;
+        if (!ok) {
+            logf("encore_uir: Encore's NGX D3D11 call sites differ; hidden DLAA keeps running");
+            return false;
+        }
+    }
+    void* const mine[2] = {reinterpret_cast<void*>(&hk_ngx11_eval<0>), reinterpret_cast<void*>(&hk_ngx11_eval<1>)};
+    bool any = false;
+    for (int i = 0; i < 2; ++i) {
+        auto* slot = reinterpret_cast<void* volatile*>(g_base + kNgxTrampolineRvas[i]);
+        void* cur = *slot;
+        if (cur == mine[i]) {
+            any = true;
+            continue;
+        }
+        if (!cur)
+            continue;  // that export is not hooked by Encore
+        g_ngx11_real[i].store(reinterpret_cast<Ngx11EvalFn>(cur));
+        if (InterlockedCompareExchangePointer(const_cast<void**>(slot), mine[i], cur) == cur) {
+            logf("encore_uir: pass-through under Encore's NGX D3D11 evaluate %s (trampoline %p)", i ? "_C" : "", cur);
+            any = true;
+        }
+    }
+    return any;
+}
+void set_skip_sr_inference(bool on) { g_skip_sr.store(on, std::memory_order_relaxed); }
+uint64_t sr_inferences_skipped() { return g_sr_skipped.load(std::memory_order_relaxed); }
+
 // Wraps slDLSSGSetOptions and installs the NGX probe once _nvngx.dll is loaded, before DLSS-G is created.
-// RTX Encore treats the module that owns the resolved function as the frame generation provider and takes its
-// multiplier limit from it, so options_detour = 1 hooks the function in place inside sl.dlss_g and leaves Encore's
-// pointer alone. options_detour = 0 (or a failed detour) swaps the pointer, as v1.1.0 did (Encore then limits to 2x).
+// Encore resolves the pointer at Streamline start (0x1F0C0) and clears it on reset (0x1BD20). Whatever module owns
+// the resolved function becomes Encore's "active wrapper" (0x118D00 -> 0x1835F40), and its runtime multiplier
+// ceiling (0x137FF0 -> 0x11CAEC0) is that module's admitted maximumFactor. Swapping the pointer to our hook made
+// Encore admit this DLL ("provider-not-qualified", maximumFactor 2): the 3x-6x greyout. options_detour = 1 hooks the
+// function in place instead, so the pointer, and Encore's wrapper, stay sl.dlss_g (admitted at 6x).
 static DWORD WINAPI options_watch(LPVOID) {
     auto* slot = reinterpret_cast<void* volatile*>(g_base + kSetOptionsPtrRva);
     void* const mine = reinterpret_cast<void*>(&hk_set_options);
@@ -939,8 +954,74 @@ static DWORD WINAPI options_watch(LPVOID) {
     }
 }
 
+// Encore's menu module is attached (it must be, for the DX11 route's multiplier) but unreachable (encore_backend sets
+// its key to 255). Its visible state is still tracked: if it ever shows, the UI inputs are withheld while it is drawn.
+void set_track_encore_menu(bool on) { g_track_menu = on; }
+const std::wstring& jsonc_path() { return g_jsonc_path; }
+
 static bool matches(uintptr_t rva, const uint8_t* bytes, size_t n) {
     return memcmp(reinterpret_cast<const void*>(g_base + rva), bytes, n) == 0;
+}
+
+// Encore's menu frame (RVA 0x3F8630) draws the "##RTXEncore startup" banner while fewer than 7000 ms have passed
+// since its menu started: `cmp rax,1B58h; jae <after the banner>`. Turning the jae into a jmp skips the banner and
+// nothing else (the code after it runs as it does once the 7 s are over). Patched in memory, never on disk.
+constexpr uintptr_t kBannerJaeRva = 0x3F8D8D;
+static const uint8_t kBannerJae[] = {0x48, 0x3D, 0x58, 0x1B, 0x00, 0x00, 0x0F, 0x83, 0xCE, 0x00, 0x00, 0x00};
+
+bool hide_startup_banner() {
+    if (!g_active)
+        return false;
+    const uintptr_t at = kBannerJaeRva - 6;  // from the cmp
+    if (matches(at, kBannerJae, 6) && *reinterpret_cast<const uint8_t*>(g_base + kBannerJaeRva) == 0x90)
+        return true;  // already patched
+    if (!matches(at, kBannerJae, sizeof(kBannerJae))) {
+        logf("encore_uir: startup banner code not as analysed; banner left");
+        return false;
+    }
+    auto* p = reinterpret_cast<uint8_t*>(g_base + kBannerJaeRva);
+    DWORD old = 0;
+    if (!VirtualProtect(p, 2, PAGE_EXECUTE_READWRITE, &old))
+        return false;
+    p[0] = 0x90;  // nop
+    p[1] = 0xE9;  // jmp rel32 ending where the jae ended: same target
+    VirtualProtect(p, 2, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 2);
+    logf("encore_uir: Encore's startup banner skipped");
+    return true;
+}
+
+// Guard for request_gate(): the callback's reads of the three gates and the multiplier, as RIP-relative loads whose
+// targets must resolve to the globals below (checked once).
+static bool rip_target_is(uintptr_t insn_rva, size_t len, uintptr_t want_rva) {
+    const int32_t rel = *reinterpret_cast<const int32_t*>(g_base + insn_rva + len - 4);
+    return insn_rva + len + rel == want_rva;
+}
+
+RequestGate request_gate() {
+    RequestGate g;
+    if (!g_active)
+        return g;
+    static const bool ok = [] {
+        static const uint8_t movzx_eax[] = {0x0F, 0xB6, 0x05};
+        static const uint8_t mov_ebp[] = {0x8B, 0x2D};
+        static const uint8_t movzx_r14d[] = {0x44, 0x0F, 0xB6, 0x35};
+        const bool r = matches(0x115848, mov_ebp, 2) && rip_target_is(0x115848, 6, 0x11C89A0) &&
+                       matches(0x11584E, movzx_r14d, 4) && rip_target_is(0x11584E, 8, 0x18347BA) &&
+                       matches(0x11593A, movzx_eax, 3) && rip_target_is(0x11593A, 7, 0x11C8A4C) &&
+                       matches(0x115945, movzx_eax, 3) && rip_target_is(0x115945, 7, 0x183A0D6);
+        logf("encore_uir: multiplier request gate %s", r ? "readable (Encore's callback 0x115830)" : "guard mismatch; unknown");
+        return r;
+    }();
+    if (!ok)
+        return g;
+    g.known = true;
+    g.multiplier = static_cast<int>(*reinterpret_cast<const volatile uint32_t*>(g_base + 0x11C89A0));
+    g.dynamic = *reinterpret_cast<const volatile uint8_t*>(g_base + 0x18347BA) != 0;
+    g.game_mode = *reinterpret_cast<const volatile uint8_t*>(g_base + 0x11C8A4C) != 0;
+    g.shortcuts_off = *reinterpret_cast<const volatile uint8_t*>(g_base + 0x183A0D6) != 0;
+    g.requested = g.game_mode || g.shortcuts_off || g.dynamic ? 2 : std::clamp(g.multiplier, 1, 6);
+    return g;
 }
 
 bool install() {
@@ -977,19 +1058,6 @@ bool install() {
     if (e != MH_OK)
         return false;
     g_active = true;
-    if (g_unlock_mfg) {
-        bool sites = matches(kApiProbeRva, kApiProbeBytes, sizeof(kApiProbeBytes));
-        for (uintptr_t r : kMfgGateReturnRvas) {  // each site must be "call 0x1B3310"
-            const auto* p = reinterpret_cast<const uint8_t*>(g_base + r - 5);
-            int32_t rel;
-            memcpy(&rel, p + 1, sizeof(rel));
-            sites = sites && p[0] == 0xE8 && r + rel == kApiProbeRva;
-        }
-        void* probe = reinterpret_cast<void*>(g_base + kApiProbeRva);
-        MH_STATUS pc = sites ? MH_CreateHook(probe, &hk_api_probe, reinterpret_cast<void**>(&o_api_probe)) : MH_UNKNOWN;
-        MH_STATUS pe = pc == MH_OK ? MH_EnableHook(probe) : pc;
-        logf("encore_uir: multiplier unlock (DX11 2x cap): sites %s, hook %s", sites ? "match" : "DIFFER", MH_StatusToString(pe));
-    }
     HANDLE t = CreateThread(nullptr, 0, options_watch, nullptr, 0, nullptr);
     if (t)
         CloseHandle(t);

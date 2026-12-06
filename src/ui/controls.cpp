@@ -1,0 +1,112 @@
+#include "ui/controls.h"
+
+#include <algorithm>
+#include <cstdlib>
+
+#include "core/config.h"
+#include "core/log.h"
+#include "encore/encore_config.h"
+#include "game/aa_mode.h"
+#include "renderer/frame_limiter.h"
+#include "renderer/hudless.h"
+#include "renderer/taa_dlss.h"
+#include "upscaler/dlss.h"
+
+namespace kc::controls {
+
+namespace {
+
+int g_last_sr_quality = 1;  // DLSS quality to return to after DLAA or a native mode
+
+void set_output(taa_dlss::Output o) {
+    taa_dlss::Settings& s = taa_dlss::settings();
+    if (s.output == o)
+        return;
+    s.output = o;
+    config().output = static_cast<int>(o);
+    taa_dlss::request_reset();
+}
+
+
+
+}  // namespace
+
+const char* aa_name(Aa a) {
+    static const char* const kNames[] = {"Off", "SMAA 1X", "SMAA 1TX", "SMAA 2TX", "FXAA", "DLAA", "DLSS"};
+    return kNames[std::clamp(static_cast<int>(a), 0, static_cast<int>(Aa::Count) - 1)];
+}
+
+bool aa_is_dlss(Aa a) { return a == Aa::Dlaa || a == Aa::Dlss; }
+bool aa_game_vectors(Aa a) { return aa_is_dlss(a) || a == Aa::Smaa1tx || a == Aa::Smaa2tx; }
+
+Aa aa() {
+    if (taa_dlss::settings().output == taa_dlss::Output::Dlss)
+        return config().dlss_quality == 0 ? Aa::Dlaa : Aa::Dlss;
+    const int m = config().native_aa >= 0 ? config().native_aa : aa::active();
+    return m >= 0 && m < aa::kNativeCount ? static_cast<Aa>(m) : Aa::Smaa2tx;
+}
+
+void set_aa(Aa a) {
+    if (a == aa())
+        return;
+    if (config().dlss_quality > 0)
+        g_last_sr_quality = config().dlss_quality;
+    if (aa_is_dlss(a)) {
+        config().dlss_quality = a == Aa::Dlaa ? 0 : g_last_sr_quality;
+        taa_dlss::settings().render_scale = render_scale_for(config().dlss_quality);
+        set_output(taa_dlss::Output::Dlss);
+        taa_dlss::request_reset();
+    } else {
+        config().native_aa = static_cast<int>(a);
+        set_output(taa_dlss::Output::Game);
+    }
+    logf("controls: anti-aliasing %s", aa_name(a));
+    config_save();
+}
+
+int dlss_quality() { return config().dlss_quality > 0 ? config().dlss_quality : g_last_sr_quality; }
+
+void set_dlss_quality(int q) {
+    q = std::clamp(q, 1, 4);
+    g_last_sr_quality = q;
+    if (config().dlss_quality == q)
+        return;
+    config().dlss_quality = q;
+    taa_dlss::settings().render_scale = render_scale_for(q);
+    taa_dlss::request_reset();
+    config_save();
+}
+
+void toggle_fg() {
+    Fg f = fg();
+    f.mode = f.mode != 0 ? 0 : encore_config::get("frameGeneration", "mode") == "dynamic" ? 2 : 1;
+    encore::set_fg(f);
+}
+
+void set_limiter(int fps) {
+    config().limiter_fps = std::clamp(fps, 0, 1000);
+    frame_limiter::configure(config().limiter_fps);
+    config_save();
+}
+
+void set_menu_pause(bool on) {
+    config().encore_menu_suspend = on;
+    hudless::set_menu_suspend(on, config().encore_menu_coverage / 100.0f,
+                              static_cast<unsigned>(config().encore_menu_draws));
+    config_save();
+}
+
+void on_frame() {
+    taa_dlss::Settings& s = taa_dlss::settings();
+    const bool dlss_on = s.mode == taa_dlss::Mode::On && s.output == taa_dlss::Output::Dlss && dlss::status().available;
+    const int adopted = aa::update(dlss_on, s.output == taa_dlss::Output::Game ? config().native_aa : -1);
+    if (adopted >= 0) {
+        // Changed in the game's own options: that is the user's choice too.
+        config().native_aa = adopted;
+        if (s.output == taa_dlss::Output::Dlss && !aa::temporal(adopted))
+            set_output(taa_dlss::Output::Game);
+        config_save();
+    }
+}
+
+}  // namespace kc::controls

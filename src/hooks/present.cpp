@@ -5,10 +5,22 @@
 #include <d3d11.h>
 #include <dxgi.h>
 
+#include <cstring>
+
 #include <MinHook.h>
 
 #include "core/log.h"
 #include "game/symbols.h"
+#include "game/renderer.h"
+#include "hooks/d3d11_hooks.h"
+#include "encore/backend.h"
+#include "encore/encore_uir.h"
+#include "renderer/canary.h"
+#include "renderer/frame_limiter.h"
+#include "renderer/gpu_timing.h"
+#include "renderer/shadow_noise.h"
+#include "ui/controls.h"
+#include "ui/overlay.h"
 #include "renderer/hudless.h"
 #include "renderer/taa_dlss.h"
 #include "renderer/velocity_mask.h"
@@ -24,11 +36,18 @@ constexpr int kResizeBuffersSlot = 13;
 
 static PresentFn o_present;
 static ResizeBuffersFn o_resize_buffers;
+static thread_local bool t_in_engine_present;
+static thread_local bool t_presented_source;
 
 static HRESULT STDMETHODCALLTYPE hk_present(IDXGISwapChain* swapchain, UINT sync, UINT flags) {
-    if (!(flags & DXGI_PRESENT_TEST)) {
-        taa_dlss::on_present();
-        velocity_mask::on_present();
+    if (t_in_engine_present && !t_presented_source && !(flags & DXGI_PRESENT_TEST)) {
+        ID3D11Device* device = nullptr;
+        if (SUCCEEDED(swapchain->GetDevice(IID_PPV_ARGS(&device)))) {
+            device->Release();
+            t_presented_source = true;
+            shadow_noise::on_present(swapchain);
+            overlay::on_present(swapchain);
+        }
     }
     HRESULT hr = o_present(swapchain, sync, flags);
     static bool logged;
@@ -47,6 +66,7 @@ static HRESULT STDMETHODCALLTYPE hk_present(IDXGISwapChain* swapchain, UINT sync
 
 static HRESULT STDMETHODCALLTYPE hk_resize_buffers(IDXGISwapChain* swapchain, UINT count, UINT width,
                                                    UINT height, DXGI_FORMAT format, UINT flags) {
+    overlay::on_resize_begin();
     HRESULT hr = o_resize_buffers(swapchain, count, width, height, format, flags);
     logf("ResizeBuffers %ux%u fmt %d -> 0x%08lx", width, height, (int)format, hr);
     return hr;
@@ -105,10 +125,112 @@ static bool find_swapchain_vtable(void** present, void** resize_buffers) {
 using EndFrameFn = uintptr_t(__fastcall*)(void*, uintptr_t, uintptr_t, uintptr_t);
 static EndFrameFn o_end_frame;
 
+// Render-thread CPU breakdown, logged every 1200 frames ("perf:"), to tell whether a mode is limited by CPU work
+// this DLL adds (draw hooks, end-of-frame work) and how much GPU work the edge clamp adds (megapixels written).
+struct PerfAcc {
+    LONGLONG between = 0, ours = 0, wait = 0, present = 0;  // QPC ticks
+    double hooks_ms = 0, clamp_mpx = 0;
+    uint64_t draws = 0, fills = 0;
+    uint32_t frames = 0;
+};
+static PerfAcc g_perf;
+static LONGLONG g_perf_last_return;
+
+static LONGLONG qpc_now() {
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return t.QuadPart;
+}
+
+static void perf_frame(LONGLONG t_in, LONGLONG t_wait0, LONGLONG t_wait1, LONGLONG t_out) {
+    static const double kMs = [] {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        return 1000.0 / double(f.QuadPart);
+    }();
+    PerfAcc& p = g_perf;
+    const d3d11::FrameCost c = d3d11::take_frame_cost();
+    const canary::Status& cs = canary::status();
+    if (g_perf_last_return)
+        p.between += t_in - g_perf_last_return;
+    p.ours += t_wait0 - t_in;
+    p.wait += t_wait1 - t_wait0;
+    p.present += t_out - t_wait1;
+    p.hooks_ms += c.hook_ms;
+    p.draws += c.draws;
+    p.fills += cs.active ? cs.fills : 0;
+    p.clamp_mpx += cs.active ? cs.clamp_mpx : 0;
+    g_perf_last_return = t_out;
+    if (++p.frames < 1200)
+        return;
+    const double n = p.frames;
+    const game::Vec2 d = game::current_downscale();
+    logf("perf: scale %.3f, per frame: render thread %.2f ms between frames (inside draw/dispatch hooks %.2f ms over "
+         "%.0f calls), end-of-frame work %.2f ms, limiter wait %.2f ms, present %.2f ms; edge clamp %.1f fills %.1f Mpx",
+         d.x, p.between * kMs / n, p.hooks_ms / n, p.draws / n, p.ours * kMs / n, p.wait * kMs / n,
+         p.present * kMs / n, p.fills / n, p.clamp_mpx / n);
+    p = {};
+}
+
 static uintptr_t __fastcall hk_end_frame(void* self, uintptr_t a, uintptr_t b, uintptr_t c) {
+    const LONGLONG t_in = qpc_now();
+    overlay::begin_frame();
+    controls::on_frame();
+    encore::on_frame();  // backend status (time-gated)
     taa_dlss::on_end_frame();
     hudless::on_end_frame();  // the interface is drawn; Present (and Encore's present route) comes after
-    return o_end_frame(self, a, b, c);
+    overlay::on_end_frame();  // into the image about to be presented (the Present hook is the fallback)
+    gpu_timing::on_end_frame();  // after our own end-of-frame work: closes this frame's GPU segments
+    canary::on_present();
+    taa_dlss::on_present();
+    game::on_present();
+    velocity_mask::on_present();
+    // Frame limiter: last thing before the frame is presented (renderer/frame_limiter.h).
+    const LONGLONG t_wait0 = qpc_now();
+    {
+        const encore_uir::FgStats f = encore_uir::fg_stats();
+        frame_limiter::wait(f.active && !f.suspended ? f.generated_per_frame + 1 : 1);
+    }
+    const LONGLONG t_wait1 = qpc_now();
+    t_presented_source = false;
+    t_in_engine_present = true;
+    const auto result = o_end_frame(self, a, b, c);
+    t_in_engine_present = false;
+    perf_frame(t_in, t_wait0, t_wait1, qpc_now());
+    return result;
+}
+
+// CD3D9Renderer::RT_PresentFast(this, bool): how the engine presents while RT_EndFrame does not run (title screen,
+// loading screens). Renderer vtable slot 339, two before RT_EndFrame (341); presents the game's swap chain at
+// this+0x28F40 like RT_EndFrame. Hooked so the menu and the launch hint work from the title screen on.
+using PresentFastFn = uintptr_t(__fastcall*)(void*, uintptr_t);
+static PresentFastFn o_present_fast;
+constexpr int kPresentFastSlot = 339;
+constexpr int kEndFrameSlot = 341;
+constexpr size_t kSwapChainOffset = 0x28F40;
+static const uint8_t kPresentFastPrologue[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x30, 0x48,
+                                               0x8B, 0xF9, 0x8A, 0xDA, 0x48, 0x8B, 0x89, 0x98, 0x47, 0x02, 0x00};
+
+static uintptr_t __fastcall hk_present_fast(void* self, uintptr_t a) {
+    if (!t_in_engine_present) {  // never inside RT_EndFrame, which draws the overlay itself
+        overlay::begin_frame();
+        if (auto* sc = *reinterpret_cast<IDXGISwapChain**>(static_cast<char*>(self) + kSwapChainOffset))
+            overlay::on_present(sc);  // into the back buffer the game is about to present
+    }
+    return o_present_fast(self, a);
+}
+
+static void install_present_fast_hook(void* end_frame) {
+    auto** vtable = sym::ptr<void*>(sym::Id::CD3D9Renderer__vftable);
+    if (!vtable || vtable[kEndFrameSlot] != end_frame ||
+        memcmp(vtable[kPresentFastSlot], kPresentFastPrologue, sizeof(kPresentFastPrologue)) != 0) {
+        logf("hooks: RT_PresentFast not as analysed; menu available once in game only");
+        return;
+    }
+    void* target = vtable[kPresentFastSlot];
+    MH_STATUS c = MH_CreateHook(target, &hk_present_fast, reinterpret_cast<void**>(&o_present_fast));
+    MH_STATUS e = c == MH_OK ? MH_EnableHook(target) : c;
+    logf("hooks: RT_PresentFast %p (%s), enable %s", target, MH_StatusToString(c), MH_StatusToString(e));
 }
 
 bool install_end_frame_hook() {
@@ -120,6 +242,7 @@ bool install_end_frame_hook() {
     MH_STATUS c = MH_CreateHook(target, &hk_end_frame, reinterpret_cast<void**>(&o_end_frame));
     MH_STATUS e = MH_EnableHook(target);
     logf("hooks: RT_EndFrame %p (%s), enable %s", target, MH_StatusToString(c), MH_StatusToString(e));
+    install_present_fast_hook(target);
     return c == MH_OK && e == MH_OK;
 }
 

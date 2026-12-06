@@ -6,10 +6,13 @@
 // Device/context-level hooks in d3d11.dll (shared by every device created with the same flags):
 //   CreatePixelShader: recognizes the engine's TAA resolve (PostAA.cfx PostAA_PS, 2TX path) by its reflection.
 //   PSSetShader:       tracks the bound pixel shader.
-//   Draw:              at the TAA draw, renderer/taa_dlss runs (and, with output = DLAA, replaces the draw).
+//   PSSetSamplers:     renderer/mip_bias swaps in LOD-biased samplers below render scale 1.
+//   Draw:              when the TAA shader draws, renderer/taa_dlss may replace the draw.
+//   CreateComputeShader / CSSetShader / Dispatch: renderer/screen_size_fix patches the tiled shading CS.
 //   CreateTexture2D / CreateShaderResourceView / CreateRenderTargetView: renderer/velocity_format (16-bit motion
-//                      vectors).
-//   OMSetRenderTargets: renderer/velocity_mask (velocity cleanup and its depth snapshot).
+//                      vectors) and renderer/shadow_noise (updatable shadow rotation noise).
+//   All non-indirect draws, Dispatch, OMSetRenderTargets[AndUnorderedAccessViews]: renderer/canary (edge clamp
+//                      or debug fill outside the sub-rect).
 namespace kc::d3d11 {
 
 // What the TAA pixel shader expects where, read from its reflection when it is created.
@@ -36,10 +39,23 @@ struct Status {
 const Status& status();
 const TaaShader* last_taa_shader();
 
+// CPU time the render thread spends inside the hooked draw / dispatch calls (outermost calls only: the game's draw
+// itself plus everything this DLL does around it), summed per frame. Render thread: take_frame_cost() at the end of
+// each frame returns that frame's totals and starts the next.
+struct FrameCost {
+    double hook_ms = 0;   // inside hooked Draw*/Dispatch, including the original calls
+    uint32_t draws = 0;   // hooked draw / dispatch calls
+};
+FrameCost take_frame_cost();
+
 // While alive, draws and shader creation on this thread bypass the hooks (our own passes).
 struct ScopedInside {
     ScopedInside();
     ~ScopedInside();
+    ScopedInside(const ScopedInside&) = delete;
+    ScopedInside& operator=(const ScopedInside&) = delete;
+  private:
+    bool previous_;
 };
 
 }  // namespace kc::d3d11

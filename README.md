@@ -1,140 +1,129 @@
-# KCD NativeFG | Native Frame Generation and HUD Fix for RTX Encore
+# KCD NativeFG
 
-An add-on for **Kingdom Come: Deliverance** (the first game, DirectX 11) that gives
-[RTX Encore](https://github.com/SilyNoMeta/rtx-encore)'s DLSS Frame Generation the game's real motion vectors and
-depth, and separates the HUD from the 3D scene for DLSS-G UI recomposition. In our testing (one system, RTX 3080 Ti,
-2x and 3x frame generation) the HUD, interaction text and menu transitions were clearly cleaner than with RTX Encore
-alone; results on other systems may differ.
+DLSS, DLAA and DLSS Frame Generation for **Kingdom Come: Deliverance** (the first game, DirectX 11), with an in-game
+menu on the **Delete** key.
 
-KCD NativeFG is unofficial and not affiliated with Warhorse Studios, NVIDIA or the RTX Encore project. Based on
+KCD NativeFG gives frame generation the game's real motion vectors and depth, separates the HUD so it doesn't warp,
+pauses frame generation in menus, and adds DLSS upscaling and DLAA in place of the game's own anti-aliasing. Frame
+generation itself is run by [RTX Encore](https://github.com/SilyNoMeta/rtx-encore) 2.5.0, which KCD NativeFG controls
+in the background: you only use the NativeFG menu.
+
+Unofficial. Not affiliated with Warhorse Studios, Deep Silver, NVIDIA or the RTX Encore project. Based on
 [KCD1 Clarity](https://github.com/eonflux7/kcd1-clarity).
 
-## What it does
+## Features
 
-- **Game motion vectors and depth.** At the game's SMAA 2TX resolve, it builds full-screen motion vectors and a depth
-  copy and makes a DLAA call that RTX Encore reads them from. By default the DLAA image is discarded, so **the game's
-  own anti-aliasing stays on screen** (`[general] output=0`). Set `output=1` to show DLAA instead.
-- **HUD separation (UI recomposition).** It captures the image just before the interface is drawn (HUD-less) and the
-  interface's alpha, and hands both to DLSS-G through RTX Encore. DLSS-G then recomposes the HUD instead of
-  interpolating it. In our testing this removed the visible warping of the compass, status icons and interaction text;
-NPC subtitles have not been checked separately.
-- **Menu handling.** Frame generation pauses while the map, inventory or loading screens are shown, and resumes
-  afterwards. In our testing this removed the smearing on map and inventory transitions. Since v1.2.0 a pause needs
-  both many interface draws and most of the screen covered, which stopped the random 5-15 s pauses in busy scenes.
-- **Higher multipliers through RTX Encore's own menu** (v1.2.0). Earlier versions accidentally made RTX Encore treat
-  this add-on as the frame generation provider, and RTX Encore then greyed out everything above 2x. v1.2.0 hooks
-  Streamline in place, so RTX Encore recognises the real provider (`sl.dlss_g.dll`) and offers its higher
-  multipliers again. You choose the multiplier in RTX Encore; the add-on does not force one.
-- **RTX Encore's overlay** (v1.2.0). While RTX Encore's own menu is open (read from its real menu state, not a
-  hotkey), the HUD-less and UI inputs are withheld so the menu stays solid during camera movement.
+**Graphics**
+- Anti-aliasing: the game's own modes (SMAA 1X, 1TX, 2TX, FXAA, off), **DLAA**, or **DLSS** upscaling at Quality,
+  Balanced, Performance or Ultra Performance.
+- DLSS model choice (J, K, L, M, and E when the DLSS runtime supports it), with the model actually running shown live.
+- Stable pause-menu backgrounds (no DLSS shimmer), the game's motion blur kept under DLAA, sharper textures.
 
-### Why RTX Encore shows "DLSS SR"
+**Frame generation** (through RTX Encore)
+- Off, Fixed (2x to 6x; 5x and 6x experimental) or Dynamic (adapts the multiplier to a target frame rate).
+- The game's real motion vectors and depth instead of motion estimated from the image.
+- HUD recomposition: the compass, status icons and interaction text are recomposed instead of interpolated, so they
+  don't warp.
+- Pauses automatically on the map, inventory and loading screens; optional on/off key.
+- Live status: requested and running multiplier, rendered and estimated output frame rate.
 
-The motion vectors and depth reach RTX Encore through an internal DLAA evaluation, so a DLSS feature exists and RTX
-Encore's overlay lists DLSS Super Resolution. With `output=0` (default) that result is discarded: nothing is
-upscaled and the image on screen is the game's own SMAA 2TX at native resolution.
+**Display**
+- Frame rate limit, NVIDIA Reflex, V-Sync (game setting, off or on).
+- FPS counter in any corner.
+- Your NVIDIA driver profile for the game (V-Sync, G-SYNC, frame cap), shown read only. KCD NativeFG never changes
+  driver settings.
 
-## Releases
+**Advanced**
+- Rebindable menu key, launch hint, rendering fixes (camera-cut guard, occluder cleanup, edge clamp, shadow noise,
+  inventory portrait alignment), diagnostics.
 
-| Release | Status |
-| --- | --- |
-| **v1.2.0** (recommended) | **Verified in gameplay** (RTX 3080 Ti, driver 617.42, 2560x1440, Windows HDR + RTX HDR) at **2x** and **3x**. At 3x, RTX Encore's present receipts report 3 presented frames per rendered frame (`requested=x3 actualPresented=3`). **4x, 5x and 6x are selectable but unverified** (RTX Encore itself marks 5x and 6x experimental). |
-| v1.1.0-experimental (prerelease) | Superseded by v1.2.0, kept for rollback. Its multiplier option could not lift RTX Encore's 2x menu limit. |
-| v1.0.0 | 2x build, verified in gameplay, kept for rollback. |
+Settings save automatically to `Bin\Win64\kcd_clarity.ini`. Settings that need a restart are marked in the menu.
 
 ## Requirements
 
-- Kingdom Come: Deliverance (Steam) **1.9.x**, DirectX 11, **native resolution**. Anti-aliasing **SMAA 2TX** in the game's video options.
+- Kingdom Come: Deliverance, Steam version **1.9.x**, DirectX 11.
 - An NVIDIA RTX graphics card, a recent driver, and Hardware-accelerated GPU scheduling on.
-- **RTX Encore 2.5.0**, exactly. The add-on checks the build and switches its RTX Encore features off for any other version.
-- NVIDIA Streamline SDK **2.14.16** runtime files: `sl.*.dll`, `nvngx_dlss.dll`, `nvngx_dlssg.dll`.
-- Optional: Windows HDR plus NVIDIA RTX HDR (NVIDIA App). Tested working together.
-
-RTX Encore and the NVIDIA files are **not** included here. The installer downloads them from their official GitHub
-releases and checks every file against a pinned SHA-256.
+- **RTX Encore 2.5.0** (exact build) and the NVIDIA **Streamline 2.14.16** runtime files. The installer downloads
+  both from their official releases. Neither is included in this repository.
+- Optional: Windows HDR with NVIDIA RTX HDR (NVIDIA App). Tested working together.
 
 ## Install
 
-Close the game. Download the repository (or just `tools/Install-KCDEncore.ps1` from a release), then in PowerShell:
+Close the game, download `Install-KCDEncore.ps1` from the [latest release](../../releases/latest), then in
+PowerShell, in the folder you saved it to:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\Install-KCDEncore.ps1
+powershell -ExecutionPolicy Bypass -File .\Install-KCDEncore.ps1
 ```
 
-- **What it does:** finds the game through Steam and downloads:
-  - RTX Encore 2.5.0 (`rtx-encore.dll`, installed as `version.dll`)
-  - NVIDIA Streamline SDK 2.14.16
-  - this add-on's `dinput8.dll` and `kcd_clarity.ini`
+The installer:
+1. finds the game through Steam (or pass `-GameDir "<...>\KingdomComeDeliverance"`);
+2. downloads RTX Encore 2.5.0 (installed as `version.dll`), the Streamline 2.14.16 files and this release's
+   `dinput8.dll`, and checks every file against a pinned SHA-256;
+3. backs up everything it replaces into `Bin\Win64\.kcd-encore\`, then installs.
 
-  It backs up everything it replaces into `Bin\Win64\.kcd-encore\`, then installs.
-- **Other actions:** `-Action Status`, `-Action Update` (keeps your `kcd_clarity.ini` and `rtx-encore.jsonc`;
-  new keys get their defaults), `-Action Rollback` (undoes the last
-  install or update), `-Action Uninstall`.
-- **Options:**
-  - `-GameDir <...\KingdomComeDeliverance>` if Steam detection fails.
-  - `-Release v1.0.0` (or another tag) installs an older release, for example to roll back.
-- **Other mods:** the installer only removes files it installed. It refuses to replace another mod's `dinput8.dll`
-  or `version.dll` unless you pass `-Force`, and backs that file up first. Another `dinput8.dll` mod (Ultimate ASI
-  Loader, full KCD1 Clarity) cannot be used together with this one.
+Then:
+1. Start the game. "Press Delete for KCD NativeFG" appears at the top of the screen.
+2. **Restart the game once.** On the first start KCD NativeFG configures RTX Encore (`rtx-encore.jsonc`), and RTX
+   Encore reads its settings only when the game starts.
+3. Press **Delete** to open the menu.
 
-Manual install:
-1. Install RTX Encore 2.5.0 as its documentation describes, with `version.dll` and the Streamline 2.14.16 files.
-2. Copy `dinput8.dll` and `kcd_clarity.ini` from the release into `Bin\Win64`.
+**Updating from v1.x:** run the installer with `-Action Update`. It keeps your `kcd_clarity.ini` and
+`rtx-encore.jsonc`. You no longer set anything in RTX Encore's own menu; the NativeFG menu replaces it.
 
-## RTX Encore settings
+**Other installer actions:** `-Action Status`, `-Action Rollback` (undoes the last install or update),
+`-Action Uninstall` (removes only the files it installed and restores what was there before). `-Release v1.2.0`
+installs an older release.
 
-Open RTX Encore's menu in game (its menu key, **Insert** by default), or edit `rtx-encore.jsonc`:
+**Manual install:** install RTX Encore 2.5.0 and the Streamline 2.14.16 files as RTX Encore's documentation
+describes, then copy `dinput8.dll` from the release into `Bin\Win64` (next to `KingdomCome.exe`).
 
-- Frame generation for games without frame generation: **on**. Engine: **DLSS-FG**.
-- Frame generation mode: **Fixed**. Multiplier: **2** is the conservative recommendation. **3** is verified in our
-  testing; 4 to 6 are available but unverified. Choose it in RTX Encore's menu.
-- Motion: **Game motion vectors**.
-- RTX Encore's own upscaling: **off**.
-- FG preset: game, A or B. Not C (Lite), which turns UI recomposition off.
+**Other mods:** another mod that installs a `dinput8.dll` (Ultimate ASI Loader, the full KCD1 Clarity) can't be used
+together with this one. The installer refuses to replace one unless you pass `-Force`, and backs it up first.
 
-## Add-on settings (`Bin\Win64\kcd_clarity.ini`)
+## How it works with RTX Encore
 
-| Key | Shipped value | Meaning |
-| --- | --- | --- |
-| `[general] mode` | 1 | 0 = add-on off (stock game) |
-| `[general] output` | 0 | 0 = the game's SMAA 2TX on screen, 1 = DLAA on screen |
-| `[dlss] map_fix` | 1 | Motion vectors to RTX Encore on map and menu frames |
-| `[encore] uir` | 1 | Hand the HUD-less image and UI to DLSS-G (UI recomposition). 0 = RTX Encore estimates the UI itself |
-| `[encore] ui_input` | 1 | 1 = UI alpha (recommended), 0 = UI colour + alpha |
-| `[encore] menu_suspend` | 1 | Pause frame generation in menus and loading |
-| `[encore] menu_draws` | 180 | Interface draws per frame that count as a menu (inventory) |
-| `[encore] menu_coverage` | 70 | Interface coverage (%) that counts as a menu |
-| `[encore] fg_multiplier` | -1 | -1 = the multiplier chosen in RTX Encore (recommended), 0 = RTX Encore's own request, 2-6 = force this multiplier |
-| `[encore] options_detour` | 1 | 1 = hook Streamline in place, so RTX Encore offers its higher multipliers. 0 = v1.1.0 behaviour (2x limit) |
-| `[encore] arch_spoof` | 0 | Unsuccessful experiment; leave at 0 |
+RTX Encore runs DLSS Frame Generation; KCD NativeFG feeds it and controls it. At each start KCD NativeFG sets the
+RTX Encore options it depends on in `rtx-encore.jsonc` (DLSS frame generation from the game's motion vectors, no RTX
+Encore upscaling, its menu key, overlay and shortcuts off) and keeps a backup of the file the first time. RTX Encore's
+own menu, overlay and start-up banner are hidden, and multiplier, mode and the other frame generation settings are
+chosen in the NativeFG menu.
 
-## Known limitations and observations
+To get RTX Encore's own menu back, set `replace_encore_menu=0` under `[ui]` in `kcd_clarity.ini` with the game
+closed, then start the game twice: the first start restores RTX Encore's settings, the second uses them.
 
-- RTX Encore's own overlay can show negligible residual artifacts around its borders while the camera moves.
-- One very minor artifact near the screen centre was seen once, in one indoor dialogue while switching speakers.
-  It was not seen in other conversations; its cause is unknown and it is not a confirmed general issue.
-- Works only with RTX Encore 2.5.0 (exact build) and Streamline 2.14.16; other versions switch the RTX Encore
-  features off.
-- Multipliers above 3x have not been verified.
+KCD NativeFG checks RTX Encore's exact build before touching it. With any other RTX Encore version, its RTX Encore
+features switch off and the game runs without them.
 
-Version history: [CHANGELOG.md](CHANGELOG.md).
+## Known limitations
 
-Diagnostics: `kcd_clarity.log` next to the game. F10 saves the current HUD-less and UI layers as BMP files.
+- Tested on one system (RTX 3080 Ti, 2560x1440). 2x and 3x frame generation are verified in gameplay; 4x and above
+  are available but unverified.
+- RTX Encore 2.5.0 and Streamline 2.14.16 only.
+- Multipliers above 2x apply from the next game start.
+
+## Troubleshooting
+
+`Bin\Win64\kcd_clarity.log` records what loaded and why a feature is off. **Advanced > Diagnostics** in the menu
+shows the same live. When reporting a problem, include `kcd_clarity.log` and `Bin\Win64\rtx-encore-logs\rtx-encore.log`.
 
 ## Building
 
-Needs Visual Studio 2022 Build Tools with C++ x64. Run `build.cmd`; the output is `build\dinput8.dll`. CMake
-downloads MinHook and the needed DLSS SDK files and checks their hashes. Regression tests are in `tests/`; their
-build commands are at the top of each file. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes how it works.
+Needs Visual Studio 2022 (or Build Tools) with the C++ x64 tools. Run `build.cmd`; the output is
+`build\dinput8.dll`. CMake downloads MinHook, Dear ImGui and the needed DLSS SDK files and checks their hashes.
+Regression tests are in `tests/`; the build command is at the top of each file.
 
 ## Credits and licenses
 
-- **[KCD1 Clarity](https://github.com/eonflux7/kcd1-clarity)** and its contributors: the base of this add-on (TAA hook,
+- **[KCD1 Clarity](https://github.com/eonflux7/kcd1-clarity)** and its contributors: the base of this mod (TAA hook,
   motion vector and depth reconstruction, engine research). MIT license, see [LICENSE](LICENSE).
-- **[RTX Encore](https://github.com/SilyNoMeta/rtx-encore)** by SilyNoMeta: the frame generation this add-on feeds.
-  Not included; download it from its releases.
-- **NVIDIA**: DLSS, DLSS Frame Generation, Streamline and the DLSS SDK, under NVIDIA's licenses. Not included except
-  what is linked from the DLSS SDK at build time; see [THIRD_PARTY.md](THIRD_PARTY.md).
-- [MinHook](https://github.com/TsudaKageyu/minhook): BSD 2-Clause.
+- **[RTX Encore](https://github.com/SilyNoMeta/rtx-encore)** by SilyNoMeta: the frame generation this mod drives. Not
+  included; the installer downloads it from its releases.
+- **NVIDIA**: DLSS, DLSS Frame Generation, Reflex, Streamline and the DLSS SDK, under NVIDIA's licenses. See
+  [THIRD_PARTY.md](THIRD_PARTY.md).
+- [Dear ImGui](https://github.com/ocornut/imgui) (MIT) and [MinHook](https://github.com/TsudaKageyu/minhook)
+  (BSD 2-Clause).
+
+Version history: [CHANGELOG.md](CHANGELOG.md).
 
 Kingdom Come: Deliverance © Warhorse Studios / Deep Silver. This repository contains none of the game's files.

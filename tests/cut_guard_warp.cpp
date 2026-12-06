@@ -16,6 +16,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 static std::string g_src;
 
@@ -114,6 +115,7 @@ int main(int argc, char** argv) {
     Tex out_c = make(dev, W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, true);
     Tex out_d = make(dev, W, H, DXGI_FORMAT_R32_FLOAT, true);
     Tex out_mv = make(dev, W, H, DXGI_FORMAT_R16G16_FLOAT, true);
+    Tex out_bias = make(dev, W, H, DXGI_FORMAT_R8_UNORM, true);  // u4: sky bias mask
 
     // Counter: the same raw buffer + views as taa_dlss.cpp.
     D3D11_BUFFER_DESC bd{};
@@ -144,7 +146,9 @@ int main(int argc, char** argv) {
     const D3D11_BOX prev_box = {0, 0, 0, 4, 1, 1}, fast_box = {4, 0, 0, 8, 1, 1};
 
     ID3D11Buffer* engine = cbuf(dev, 256 * 16);
-    ID3D11Buffer* params = cbuf(dev, 48);
+    ID3D11Buffer* params = cbuf(dev, 64);
+    float sky_depth_param = 0.0f;  // kPrepareCS SkyDepth (0 = the former 1e-6)
+    float sky_bias_param = 0.0f;   // kPrepareCS SkyBias (0 = off, mask unbound)
     ID3D11Buffer* cut_params = cbuf(dev, 16);
 
     D3D11_TEXTURE2D_DESC rd{};
@@ -158,15 +162,16 @@ int main(int argc, char** argv) {
     ID3D11Texture2D* readback = nullptr;
     dev->CreateTexture2D(&rd, nullptr, &readback);
 
-    // Returns the motion vector x at the centre pixel after both passes, for a camera offset of (ox, 0) UV.
-    auto run = [&](float ox) -> float {
+    // Returns the motion vector x at the selected pixel after both passes.
+    auto run = [&](float ox, UINT rw, UINT rh, UINT x, UINT y, float perspective) -> float {
         float e[256 * 4] = {};
-        // Row-major reprojection: h = (uv.x + ox, uv.y, z, 1).
+        // Row-major reprojection with an optional projective term for far sky.
         e[0] = 1;
+        e[3] = perspective;
         e[5] = 1;
         e[10] = 1;
         e[12] = ox;
-        e[15] = 1;
+        e[15] = 1 - 0.5f * perspective;
         upload(ctx, engine, e, sizeof(e));
         struct {
             UINT reproj_reg, row_major;
@@ -176,33 +181,37 @@ int main(int argc, char** argv) {
             float scale[2];
             UINT vel_mask;
             float cut_mv;
-        } p = {0, 1, {1.0f / W, 1.0f / H}, {W, H}, {1, 1}, {1, 1}, 0, 0.25f};
+            float sky_depth, sky_bias, pad[2];
+        } p = {0, 1, {1.0f / W, 1.0f / H}, {rw, rh}, {1, 1},
+               {static_cast<float>(rw) / W, static_cast<float>(rh) / H}, 0, 0.25f, sky_depth_param, sky_bias_param, {}};
+        static_assert(sizeof(p) == 64, "Params cbuffer");
         upload(ctx, params, &p, sizeof(p));
-        const UINT cp[4] = {W, H, static_cast<UINT>(0.5f * W * H),
-                            static_cast<UINT>(0.3f * W * H)};  // kCutFraction, kCutPrevMax
+        const UINT cp[4] = {rw, rh, static_cast<UINT>(0.5f * rw * rh),
+                            static_cast<UINT>(0.3f * rw * rh)};  // kCutFraction, kCutPrevMax
         upload(ctx, cut_params, cp, sizeof(cp));
 
         const UINT zero[4] = {};
         ctx->ClearUnorderedAccessViewUint(cnt_uav, zero);
         ctx->CopySubresourceRegion(cnt, 0, 8, 0, 0, prev, 0, &prev_box);
         ID3D11ShaderResourceView* srvs[4] = {colour.srv, depth.srv, vel.srv, nullptr};
-        ID3D11UnorderedAccessView* uavs[4] = {out_c.uav, out_d.uav, out_mv.uav, cnt_uav};
+        ID3D11UnorderedAccessView* uavs[5] = {out_c.uav, out_d.uav, out_mv.uav, cnt_uav,
+                                              sky_bias_param > 0 ? out_bias.uav : nullptr};  // as taa_dlss.cpp
         ID3D11Buffer* cbs[2] = {engine, params};
         ctx->CSSetShader(prep_cs, nullptr, 0);
         ctx->CSSetShaderResources(0, 4, srvs);
-        ctx->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
+        ctx->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
         ctx->CSSetConstantBuffers(0, 2, cbs);
-        ctx->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
+        ctx->Dispatch((rw + 7) / 8, (rh + 7) / 8, 1);
         ID3D11ShaderResourceView* ns[4] = {};
-        ID3D11UnorderedAccessView* nu[4] = {};
+        ID3D11UnorderedAccessView* nu[5] = {};
         ctx->CSSetShaderResources(0, 4, ns);
-        ctx->CSSetUnorderedAccessViews(0, 4, nu, nullptr);
+        ctx->CSSetUnorderedAccessViews(0, 5, nu, nullptr);
 
         ctx->CSSetShader(cut_cs, nullptr, 0);
         ctx->CSSetShaderResources(0, 1, &cnt_srv);
         ctx->CSSetUnorderedAccessViews(0, 1, &out_mv.uav, nullptr);
         ctx->CSSetConstantBuffers(0, 1, &cut_params);
-        ctx->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
+        ctx->Dispatch((rw + 7) / 8, (rh + 7) / 8, 1);
         ctx->CSSetShaderResources(0, 1, ns);
         ctx->CSSetUnorderedAccessViews(0, 1, nu, nullptr);
         ctx->CopySubresourceRegion(prev, 0, 0, 0, 0, cnt, 0, &fast_box);
@@ -210,8 +219,8 @@ int main(int argc, char** argv) {
         ctx->CopyResource(readback, out_mv.tex);
         D3D11_MAPPED_SUBRESOURCE m;
         ctx->Map(readback, 0, D3D11_MAP_READ, 0, &m);
-        const auto* row = reinterpret_cast<const unsigned short*>(static_cast<const char*>(m.pData) + (H / 2) * m.RowPitch);
-        unsigned short hx = row[(W / 2) * 2];
+        const auto* row = reinterpret_cast<const unsigned short*>(static_cast<const char*>(m.pData) + y * m.RowPitch);
+        unsigned short hx = row[x * 2];
         ctx->Unmap(readback, 0);
         // half -> float
         unsigned sign = (hx >> 15) & 1, ex = (hx >> 10) & 31, man = hx & 1023;
@@ -235,12 +244,71 @@ int main(int argc, char** argv) {
                  {0.0f, true, "still"},
                  {0.4f, true, "second cut"}};
     int failures = 0;
+    // Zero reverse-Z depth and the engine's no-object-velocity sentinel.
+    const std::vector<float> sky_depth(W * H, 0.0f);
+    const std::vector<unsigned> no_object_velocity(W * H, 0);
+    ctx->UpdateSubresource(depth.tex, 0, nullptr, sky_depth.data(), W * sizeof(float), 0);
+    ctx->UpdateSubresource(vel.tex, 0, nullptr, no_object_velocity.data(), W * sizeof(unsigned), 0);
     for (const Case& c : cases) {
-        float mv = run(c.offset);
+        float mv = run(c.offset, W, H, W / 2, H / 2, 0);
         bool zero = std::fabs(mv) < 1e-4f;
         bool ok = c.expect_zero ? zero : std::fabs(mv - c.offset) < 2e-3f;
         printf("%s: %-32s offset %.3f -> mv %.4f\n", ok ? "ok  " : "FAIL", c.what, c.offset, mv);
         failures += ok ? 0 : 1;
+    }
+    constexpr UINT rw = 106, rh = 60;
+    for (const float sd : {0.0f, 1e-4f})
+    for (const UINT x : {0u, rw - 1}) {
+        sky_depth_param = sd;
+        // The previous UV is offscreen at each edge in its corresponding turn direction.
+        const float offset = x == 0 ? -0.035f : 0.035f;
+        const float perspective = x == 0 ? 0.05f : -0.05f;
+        const float uv = (x + 0.5f) / rw;
+        const float previous = (uv + offset) / (1.0f + (uv - 0.5f) * perspective);
+        const float expected = (previous - uv) * rw / W;
+        const float mv = run(offset, rw, rh, x, 0, perspective);
+        const bool ok = (previous < 0 || previous > 1) && std::fabs(mv - expected) < 1e-4f;
+        printf("%s: reverse-Z sky at top %s (sky_depth %g) previous U %.4f, mv %.4f (expected %.4f)\n",
+               ok ? "ok  " : "FAIL", x == 0 ? "left" : "right", sd, previous, mv, expected);
+        failures += ok ? 0 : 1;
+    }
+    // Sky bias mask: sky (reverse-Z depth exactly 0) gets SkyBias, geometry 0; off (0) leaves the mask unwritten.
+    {
+        std::vector<float> half(W * H, 0.0f);
+        for (UINT y = 0; y < H; ++y)
+            for (UINT x = W / 2; x < W; ++x)
+                half[y * W + x] = 0.5f;  // right half: geometry
+        ctx->UpdateSubresource(depth.tex, 0, nullptr, half.data(), W * sizeof(float), 0);
+        D3D11_TEXTURE2D_DESC bdsc{};
+        out_bias.tex->GetDesc(&bdsc);
+        bdsc.Usage = D3D11_USAGE_STAGING;
+        bdsc.BindFlags = 0;
+        bdsc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Texture2D* brb = nullptr;
+        dev->CreateTexture2D(&bdsc, nullptr, &brb);
+        auto bias_at = [&](UINT x, UINT y) {
+            ctx->CopyResource(brb, out_bias.tex);
+            D3D11_MAPPED_SUBRESOURCE m;
+            ctx->Map(brb, 0, D3D11_MAP_READ, 0, &m);
+            const unsigned v = static_cast<const unsigned char*>(m.pData)[y * m.RowPitch + x];
+            ctx->Unmap(brb, 0);
+            return v;
+        };
+        const float marker[4] = {0.2f, 0.2f, 0.2f, 0.2f};  // 51
+        ctx->ClearUnorderedAccessViewFloat(out_bias.uav, marker);
+        sky_depth_param = 1e-4f;
+        sky_bias_param = 0.0f;
+        run(0.01f, W, H, 0, 0, 0);
+        const bool off_ok = bias_at(10, 10) == 51 && bias_at(W - 10, 10) == 51;
+        sky_bias_param = 0.75f;
+        run(0.01f, W, H, 0, 0, 0);
+        const unsigned sky = bias_at(10, 10), geo = bias_at(W - 10, 10);
+        const bool on_ok = sky >= 190 && sky <= 192 && geo == 0;
+        printf("%s: sky bias off leaves the mask unwritten\n", off_ok ? "ok  " : "FAIL");
+        printf("%s: sky bias 0.75: sky %u/255, geometry %u/255\n", on_ok ? "ok  " : "FAIL", sky, geo);
+        failures += (off_ok ? 0 : 1) + (on_ok ? 0 : 1);
+        sky_bias_param = 0.0f;
+        brb->Release();
     }
     if (failures) {
         printf("FAIL: %d case(s)\n", failures);
