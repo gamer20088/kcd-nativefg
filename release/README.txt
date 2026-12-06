@@ -42,7 +42,10 @@ Run the installer with -Action Uninstall, or delete dinput8.dll, kcd_clarity.ini
 kcd_clarity.log from Bin\Win64. To restore RTX Encore's own settings, rename
 rtx-encore.jsonc.nativefg-backup back to rtx-encore.jsonc.
 
-Licenses
---------
-MIT licensed. nvngx_dlss.dll is NVIDIA's and covered by the NVIDIA license in
-kcd_clarity_licenses. Source and bug reports: https://github.com/gamer20088/kcd-nativefg
+Credits and licenses
+--------------------
+KCD NativeFG is MIT licensed and based on KCD1 Clarity (eonflux7). Frame generation by
+RTX Encore (SilyNoMeta), not included. NVIDIA DLSS, DLSS Frame Generation, Reflex and
+Streamline under NVIDIA's licenses; no NVIDIA files are included. Built with the NVIDIA
+DLSS SDK, Dear ImGui (MIT) and MinHook (BSD 2-Clause). License texts are in the licenses
+folder. Source and bug reports: https://github.com/gamer20088/kcd-nativefg
