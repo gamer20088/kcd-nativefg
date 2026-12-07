@@ -25,15 +25,16 @@ Unofficial. Not affiliated with Warhorse Studios, Deep Silver or NVIDIA.
 ## Install
 
 1. Close the game.
-2. Download `Install-NativeFG.ps1` from the [latest release](../../releases/latest).
-3. Right-click it > **Run with PowerShell**, or in PowerShell in that folder:
+2. Download `Install-NativeFG.ps1` (or the zip, which contains it) from the [latest release](../../releases/latest).
+3. Right-click `Install-NativeFG.ps1` > **Run with PowerShell**, or in PowerShell in that folder:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\Install-NativeFG.ps1
    ```
 
-   It finds the game, downloads everything it needs from official sources, checks every file and backs up anything
-   it replaces.
+   That's the only thing you run: it finds the game and downloads **everything else automatically** (the mod, the
+   frame generation runtime and NVIDIA's files) from official sources, checks every file and backs up anything it
+   replaces. Nothing else to download or set up.
 4. Start the game, **restart it once** (the first start sets things up), then press **Delete**.
 
 **Update:** run it again with `-Action Update` (your settings are kept).

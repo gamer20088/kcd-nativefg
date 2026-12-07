@@ -13,9 +13,10 @@ Requirements
 
 Install (recommended)
 ---------------------
-Close the game and run Install-NativeFG.ps1 from the release page (right-click > Run with
-PowerShell). It downloads everything it needs from official sources, checks every file,
-backs up what it replaces and installs. Start the game, restart it once, press Delete.
+Close the game and run Install-NativeFG.ps1 from this folder (right-click > Run with
+PowerShell). It is the only thing you run: it downloads everything else automatically from
+official sources, checks every file, backs up what it replaces and installs.
+Start the game, restart it once, press Delete.
 
 Install (manual)
 ----------------

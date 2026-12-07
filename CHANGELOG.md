@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.0.2
+
+- The zip now includes `Install-NativeFG.ps1`: one download, one thing to run; everything else is downloaded
+  automatically. Installer default is v2.0.2.
+- README: multiplier changes apply right away (the restart note was wrong).
+- `dinput8.dll` unchanged from v2.0.0.
+
 ## v2.0.1
 
 - Simpler README, release readme and installer wording. The installer is now `Install-NativeFG.ps1` and installs
