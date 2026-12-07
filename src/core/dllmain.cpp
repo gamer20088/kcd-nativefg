@@ -56,6 +56,44 @@ static bool is_game_process() {
     return _wcsicmp(name.c_str(), L"KingdomCome.exe") == 0;
 }
 
+// DPI awareness, set from DllMain before the game creates its window (dinput8.dll loads with WHGame.dll).
+// Same effect as Windows' "Override high DPI scaling: Application" (HIGHDPIAWARE): at a display scale above
+// 100 % a DPI-unaware game is scaled by Windows and gets scaled mouse coordinates, so its menus miss clicks.
+// That setting is stored per exe path and is lost when the game moves; this does not depend on it.
+// Only user32 already in the process is used (no LoadLibrary under the loader lock). Logged later by init_thread.
+static const char* g_dpi_result = "not attempted";
+static DWORD g_dpi_error;
+
+static void make_dpi_aware() {
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (!user32) {
+        g_dpi_result = "skipped (user32 not loaded yet)";
+        return;
+    }
+    using GetCtxFn = DPI_AWARENESS_CONTEXT(WINAPI*)();
+    using SetCtxFn = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
+    using AwarenessFn = DPI_AWARENESS(WINAPI*)(DPI_AWARENESS_CONTEXT);
+    auto get_ctx = reinterpret_cast<GetCtxFn>(GetProcAddress(user32, "GetThreadDpiAwarenessContext"));
+    auto set_ctx = reinterpret_cast<SetCtxFn>(GetProcAddress(user32, "SetProcessDpiAwarenessContext"));
+    auto awareness = reinterpret_cast<AwarenessFn>(GetProcAddress(user32, "GetAwarenessFromDpiAwarenessContext"));
+    if (get_ctx && awareness && awareness(get_ctx()) != DPI_AWARENESS_UNAWARE) {
+        g_dpi_result = "already DPI-aware (Windows compatibility setting or manifest)";
+        return;
+    }
+    if (set_ctx) {
+        if (set_ctx(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE)) {
+            g_dpi_result = "set to system DPI-aware";
+        } else {
+            g_dpi_error = GetLastError();
+            g_dpi_result = "SetProcessDpiAwarenessContext failed";
+        }
+        return;
+    }
+    using SetAwareFn = BOOL(WINAPI*)();
+    auto set_aware = reinterpret_cast<SetAwareFn>(GetProcAddress(user32, "SetProcessDPIAware"));
+    g_dpi_result = set_aware && set_aware() ? "set to system DPI-aware (SetProcessDPIAware)" : "could not be set";
+}
+
 // Wine (and so Proton) exports wine_get_version from its ntdll; Windows doesn't.
 static std::string wine_version() {
     using Fn = const char*(__cdecl*)();
@@ -68,6 +106,10 @@ static DWORD WINAPI init_thread(LPVOID) {
     g_state.mod_dir = dir;
     log_open(dir + L"kcd_clarity.log");
     logf("kcd-clarity NativeFG %s, pid %lu", KC_VERSION, GetCurrentProcessId());
+    if (g_dpi_error)
+        logf("dpi: %s (error %lu)", g_dpi_result, g_dpi_error);
+    else
+        logf("dpi: %s", g_dpi_result);
     g_state.wine_version = wine_version();
     if (!g_state.wine_version.empty())
         logf("running under Wine %s (Proton)", g_state.wine_version.c_str());
@@ -143,6 +185,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
         if (!kc::proxy_load())
             return FALSE;
         if (kc::is_game_process()) {
+            kc::make_dpi_aware();
             HANDLE t = CreateThread(nullptr, 0, kc::init_thread, nullptr, 0, nullptr);
             if (t)
                 CloseHandle(t);

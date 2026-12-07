@@ -17,6 +17,7 @@
 #include <imgui.h>
 #include <imgui_impl_dx11.h>
 #include <imgui_impl_win32.h>
+#include <imgui_internal.h>  // InputEventsQueue (map_cursor_to_image)
 
 #include <algorithm>
 #include <cfloat>
@@ -68,6 +69,7 @@ static ID3D11Device* g_device;
 static ID3D11DeviceContext* g_context;
 static ID3D11RenderTargetView* g_rtv;
 static ID3D11Resource* g_rtv_target;    // identity of the resource g_rtv views (no reference)
+static UINT g_target_w, g_target_h;     // its size
 static ULONGLONG g_retry_at;            // init failed: retry after this tick (never disabled for the session)
 static int g_init_failures;
 static uint64_t g_frame_serial, g_drawn_serial;  // drawn at most once per engine frame
@@ -1638,6 +1640,34 @@ static DXGI_FORMAT typed_rtv_format(DXGI_FORMAT f) {
     }
 }
 
+// The Win32 backend works in window client coordinates; the menu is drawn into the presented image. They differ when
+// Windows scales the game (DPI-unaware process at a display scale above 100 %: client 2048x1152, image 2560x1440),
+// which put the menu's cursor away from the pointer. Lay the menu out in image pixels and scale this frame's
+// mouse positions (queued from `first` on) by image / client. No-op when the sizes match.
+static void map_cursor_to_image(int first) {
+    RECT rc{};
+    if (!g_target_w || !g_target_h || !GetClientRect(g_window, &rc) || rc.right <= 0 || rc.bottom <= 0)
+        return;
+    if (UINT(rc.right) == g_target_w && UINT(rc.bottom) == g_target_h)
+        return;
+    const float sx = float(g_target_w) / float(rc.right), sy = float(g_target_h) / float(rc.bottom);
+    static bool logged;
+    if (!logged) {
+        logged = true;
+        logf("overlay: window client %ldx%ld but image %ux%u (Windows DPI scaling?); menu cursor scaled %.3f x %.3f",
+             rc.right, rc.bottom, g_target_w, g_target_h, sx, sy);
+    }
+    ImGui::GetIO().DisplaySize = ImVec2(float(g_target_w), float(g_target_h));
+    ImVector<ImGuiInputEvent>& q = ImGui::GetCurrentContext()->InputEventsQueue;
+    for (int i = std::max(first, 0); i < q.Size; ++i) {
+        ImGuiInputEvent& e = q[i];
+        if (e.Type == ImGuiInputEventType_MousePos && e.MousePos.PosX != -FLT_MAX) {
+            e.MousePos.PosX *= sx;
+            e.MousePos.PosY *= sy;
+        }
+    }
+}
+
 // Renders into `target` (render thread). Returns true if the menu was drawn.
 static bool render(ID3D11Resource* target) {
     update_timing();
@@ -1657,6 +1687,7 @@ static bool render(ID3D11Resource* target) {
         return false;
     update_rates();
 
+    const int first_event = ImGui::GetCurrentContext()->InputEventsQueue.Size;  // older ones are already scaled
     POINT motion = drain_messages();
     std::lock_guard lock(g_render_mutex);
     if (g_rtv && g_rtv_target != target) {
@@ -1685,6 +1716,14 @@ static bool render(ID3D11Resource* target) {
             return false;
         }
         g_rtv_target = target;
+        g_target_w = g_target_h = 0;
+        if (ID3D11Texture2D* tex = nullptr; SUCCEEDED(target->QueryInterface(IID_PPV_ARGS(&tex)))) {
+            D3D11_TEXTURE2D_DESC td;
+            tex->GetDesc(&td);
+            tex->Release();
+            g_target_w = td.Width;
+            g_target_h = td.Height;
+        }
         logf("overlay: drawing into %p", target);
     }
 
@@ -1696,6 +1735,7 @@ static bool render(ID3D11Resource* target) {
     }
     if (visible)
         update_virtual_cursor(motion);
+    map_cursor_to_image(first_event);
     ImGui::NewFrame();
     if (visible)
         draw_menu_window();

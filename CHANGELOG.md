@@ -23,6 +23,10 @@
 - **Display:** frame rate limiter (counts generated frames), NVIDIA Reflex, V-Sync override, FPS counter, and a read-only
   view of the game's NVIDIA driver profile (V-Sync, G-SYNC, frame cap). Driver settings are never changed.
 - **Diagnostics:** GPU timing per frame segment, backend status and a log line for every feature that is off and why.
+- **Display scaling:** the game is made DPI-aware at start (what Windows' "Override high DPI scaling: Application"
+  does), so at a Windows display scale above 100 % it starts at the right resolution and its menus take the mouse,
+  without that per-file setting (which is lost when Steam moves the game). The NativeFG menu cursor also stays on the
+  pointer if the window and the image ever differ in size.
 - Removed: `[encore] fg_multiplier` and `[encore] arch_spoof` (the multiplier is now set in the menu).
 - Installer: defaults to v2.0.0. The release no longer ships a `kcd_clarity.ini`; the mod writes one with its defaults
   on first start, and `-Action Update` keeps yours.

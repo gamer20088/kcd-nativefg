@@ -107,6 +107,9 @@ features switch off and the game runs without them.
 `Bin\Win64\kcd_clarity.log` records what loaded and why a feature is off. **Advanced > Diagnostics** in the menu
 shows the same live. When reporting a problem, include `kcd_clarity.log` and `Bin\Win64\rtx-encore-logs\rtx-encore.log`.
 
+Game at the wrong resolution until you alt-tab, or its menus ignore the mouse: check that
+`kcd_clarity.log` says `dpi: set to system DPI-aware` or `dpi: already DPI-aware`.
+
 ## Building
 
 Needs Visual Studio 2022 (or Build Tools) with the C++ x64 tools. Run `build.cmd`; the output is

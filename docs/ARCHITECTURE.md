@@ -18,7 +18,7 @@ KCD1 (D3D11) ──► dinput8.dll (KCD NativeFG)
 
 | Module | Role |
 | --- | --- |
-| `core/` | DLL entry and the `dinput8` export proxy, `kcd_clarity.ini` (`config`), the log, the crash logger, and a read-only view of the game's NVIDIA driver profile (`nv_drs`: NVAPI read calls only, never writes). |
+| `core/` | DLL entry and the `dinput8` export proxy (the entry also makes the game system DPI-aware before it creates its window, unless Windows' compatibility setting already did), `kcd_clarity.ini` (`config`), the log, the crash logger, and a read-only view of the game's NVIDIA driver profile (`nv_drs`: NVAPI read calls only, never writes). |
 | `game/` | Engine access: symbol and pattern resolution in `WHGame.dll` (`symbols`, `generated/kcd_symbols.h`), the `CD3D9Renderer` instance (`renderer`), console variables set through the engine's own console so its change callbacks run (`cvars`), and the anti-aliasing mode logic (`aa_mode`: DLSS and DLAA need SMAA 1TX or 2TX underneath, since that is where the engine's motion vectors are resolved). |
 | `hooks/d3d11_hooks`, `hooks/present` | D3D11 device and context hooks (MinHook). `CD3D9Renderer::RT_EndFrame` marks the end of each frame in gameplay; `RT_PresentFast` is the present the engine uses on the title and loading screens. The DXGI `Present` and `ResizeBuffers` hooks are fallbacks and release views before a resize. |
 | `renderer/taa_dlss` | At the engine's temporal resolve (PostAA), builds full-screen motion vectors from the reprojection matrix and object velocity plus a depth copy, and evaluates DLSS or DLAA (`upscaler/dlss`, NGX). With the game's own AA on screen, the call can be skipped (`[performance] skip_hidden_dlaa`) unless frame generation needs it. |
@@ -28,7 +28,7 @@ KCD1 (D3D11) ──► dinput8.dll (KCD NativeFG)
 | `renderer/frame_limiter`, `renderer/gpu_timing` | The frame rate limit (waits on the render thread before the frame is presented, counting generated frames) and per-segment GPU timestamps for the diagnostics page. |
 | `encore/backend`, `encore/backend_settings`, `encore/encore_config` | The adapter that makes RTX Encore a hidden backend. Settings go through `rtx-encore.jsonc`, edited in place (one value at a time; comments, order and BOM kept; a backup `rtx-encore.jsonc.nativefg-backup` is written once). RTX Encore reloads its frame generation controls live and the rest at its next start. State is read from `rtx-encore-logs/rtx-encore-status.json`. |
 | `encore/encore_uir` | Interop where RTX Encore has no interface, active only on the exact RTX Encore 2.5.0 build (PE timestamp, image size and code bytes checked): HUD-less and UI alpha inputs on its DX11 present route, an in-place detour of Streamline's `slDLSSGSetOptions` inside `sl.dlss_g.dll` (UI recomposition, pause), its menu state, and skipping its start-up banner. |
-| `ui/overlay`, `ui/controls`, `ui/input` | The in-game menu (Dear ImGui). `controls` is the one place settings change: it saves them and applies them live where possible. `input` frees the mouse while the menu is open and holds back the game's cursor calls. |
+| `ui/overlay`, `ui/controls`, `ui/input` | The in-game menu (Dear ImGui). `controls` is the one place settings change: it saves them and applies them live where possible. `input` frees the mouse while the menu is open and holds back the game's cursor calls. The menu is laid out in the pixels of the presented image; if the window's client size differs (Windows scaling), mouse positions are scaled to match. |
 
 ## Frame flow (gameplay)
 
