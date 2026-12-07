@@ -59,7 +59,7 @@ are not. Multiplier changes apply right away.
 ## Building
 
 Visual Studio 2022 (or Build Tools) with C++ x64. Run `build.cmd` (output `build\dinput8.dll`), then
-`installeruild.cmd` (output `installeruild\KCD-Smooth-Frames-Setup.exe`, with the DLL inside). How it works inside:
+`installer\build.cmd` (output `installer\build\KCD-Smooth-Frames-Setup.exe`, with the DLL inside). How it works inside:
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Credits and licenses
