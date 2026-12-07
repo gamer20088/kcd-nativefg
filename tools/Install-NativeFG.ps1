@@ -1,11 +1,11 @@
 ﻿<#
 .SYNOPSIS
-    KCD NativeFG installer: Kingdom Come: Deliverance + RTX Encore 2.5.0 + KCD NativeFG (dinput8.dll).
+    KCD NativeFG installer: adds DLSS, DLAA and frame generation to Kingdom Come: Deliverance.
 
 .DESCRIPTION
-    Install   Downloads RTX Encore 2.5.0 and NVIDIA Streamline SDK 2.14.16 from their official GitHub releases,
+    Install   Downloads the frame generation runtime and NVIDIA Streamline SDK 2.14.16 from their official releases,
               verifies every hash, downloads this add-on's release, backs up what it replaces and installs
-              into Bin\Win64. Writes kcd_clarity.ini / rtx-encore.jsonc only if the release includes them.
+              into Bin\Win64. Writes configuration files only if the release includes them.
     Update    Same, but keeps the existing configuration files.
     Rollback  Undoes the last Install/Update (restores replaced files, removes files it added).
     Uninstall Removes every file this installer owns (only if unchanged since it installed it) and restores what was
@@ -15,17 +15,17 @@
     State lives in Bin\Win64\.kcd-encore\ (manifest.json + one folder per transaction).
 
 .EXAMPLE
-    .\Install-KCDEncore.ps1                      # install, game folder found through Steam
-    .\Install-KCDEncore.ps1 -Action Update -Release v1.2.0
-    .\Install-KCDEncore.ps1 -Action Rollback
-    .\Install-KCDEncore.ps1 -Action Uninstall
+    .\Install-NativeFG.ps1                       # install, game folder found through Steam
+    .\Install-NativeFG.ps1 -Action Update
+    .\Install-NativeFG.ps1 -Action Rollback
+    .\Install-NativeFG.ps1 -Action Uninstall
 #>
 [CmdletBinding()]
 param(
     [ValidateSet('Install', 'Update', 'Rollback', 'Uninstall', 'Status')]
     [string]$Action = 'Install',
     [string]$GameDir,                                   # ...\KingdomComeDeliverance (auto-detected if omitted)
-    [string]$Release = 'v2.0.0',                        # this add-on's GitHub release tag
+    [string]$Release = 'v2.0.1',                        # this add-on's GitHub release tag
     [string]$Repo = 'gamer20088/kcd-nativefg',
     [string]$ModDir,                                    # local folder with dinput8.dll (+ profiles) instead of gh
     [string]$CacheDir = (Join-Path $env:LOCALAPPDATA 'KCDEncore\cache'),
@@ -117,7 +117,7 @@ function Get-Payload {
     $enc = Expand-To (Get-Verified $Encore.Url $Encore.Zip)
     $dll = Get-ChildItem $enc -Recurse -Filter 'rtx-encore.dll' | Where-Object { (Get-Sha $_.FullName) -eq $Encore.Dll } |
         Select-Object -First 1
-    if (-not $dll) { throw 'rtx-encore.dll with the pinned hash not found in the Encore release.' }
+    if (-not $dll) { throw 'The frame generation runtime with the pinned hash was not found in its download.' }
     $payload['version.dll'] = $dll.FullName
 
     $sl = Expand-To (Get-Verified $Streamline.Url $Streamline.Zip)
@@ -231,7 +231,7 @@ function Invoke-Uninstall($bin) {
         if ((Test-Path $t) -and (Get-Sha $t) -eq $s.Files[$n]) { Remove-Item -LiteralPath $t -Force; Write-Host "    removed $n" }
     }
     if (Test-Path $s.Dir) { Remove-Item -LiteralPath $s.Dir -Recurse -Force }
-    Write-Step 'Uninstalled. Logs (kcd_clarity.log, rtx-encore-logs) were left in place.'
+    Write-Step 'Uninstalled. Log files were left in place.'
 }
 
 function Show-Status($bin) {
