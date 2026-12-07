@@ -51,7 +51,7 @@ install or update.
 - When reporting a bug, attach every `.log` file from `Bin\Win64` and its subfolders.
 
 Known limits: tested on an RTX 3080 Ti at 2560x1440. 2x and 3x frame generation are verified in play, 4x and above
-are not. Multipliers above 2x apply after a restart.
+are not. Multiplier changes apply right away.
 
 ## Building
 
