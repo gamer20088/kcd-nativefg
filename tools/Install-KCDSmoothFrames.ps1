@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    KCD NativeFG installer: adds DLSS, DLAA and frame generation to Kingdom Come: Deliverance.
+    KCD Smooth Frames installer (script version of KCD-Smooth-Frames-Setup.exe): adds DLSS, DLAA and frame generation to Kingdom Come: Deliverance.
 
 .DESCRIPTION
     Install   Downloads the frame generation runtime and NVIDIA Streamline SDK 2.14.16 from their official releases,
@@ -15,18 +15,18 @@
     State lives in Bin\Win64\.kcd-encore\ (manifest.json + one folder per transaction).
 
 .EXAMPLE
-    .\Install-NativeFG.ps1                       # install, game folder found through Steam
-    .\Install-NativeFG.ps1 -Action Update
-    .\Install-NativeFG.ps1 -Action Rollback
-    .\Install-NativeFG.ps1 -Action Uninstall
+    .\Install-KCDSmoothFrames.ps1                # install, game folder found through Steam
+    .\Install-KCDSmoothFrames.ps1 -Action Update
+    .\Install-KCDSmoothFrames.ps1 -Action Rollback
+    .\Install-KCDSmoothFrames.ps1 -Action Uninstall
 #>
 [CmdletBinding()]
 param(
     [ValidateSet('Install', 'Update', 'Rollback', 'Uninstall', 'Status')]
     [string]$Action = 'Install',
     [string]$GameDir,                                   # ...\KingdomComeDeliverance (auto-detected if omitted)
-    [string]$Release = 'v2.0.2',                        # this add-on's GitHub release tag
-    [string]$Repo = 'gamer20088/kcd-nativefg',
+    [string]$Release = 'v2.1.0',                        # this add-on's GitHub release tag
+    [string]$Repo = 'gamer20088/kcd-smooth-frames',
     [string]$ModDir,                                    # local folder with dinput8.dll (+ profiles) instead of gh
     [string]$CacheDir = (Join-Path $env:LOCALAPPDATA 'KCDEncore\cache'),
     [switch]$Force                                      # replace a foreign dinput8.dll/version.dll (backed up)

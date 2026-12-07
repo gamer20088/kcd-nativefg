@@ -14,7 +14,7 @@ struct Config {
     UINT toggle_key = VK_DELETE;  // [ui] toggle_key: the one key for the interface (Delete, as RTX Encore's own)
     bool show_on_start = false;
     bool show_fps = false;
-    bool start_hint = true;    // [ui] start_hint: "Press <menu key> for KCD NativeFG" for a few seconds at launch
+    bool start_hint = true;    // [ui] start_hint: "Press <menu key> for KCD Smooth Frames" for a few seconds at launch
     int dlss_quality = 1;      // 0 DLAA, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance
     bool mip_bias = true;
     float mip_bias_offset = 0.0f;

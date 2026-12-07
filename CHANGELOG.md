@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.1.0
+
+- **New name: KCD Smooth Frames** (was KCD NativeFG). Menu title, launch hint ("Press Delete for KCD Smooth Frames")
+  and log updated; settings and files keep their names, so your settings carry over.
+- **New setup program:** `KCD-Smooth-Frames-Setup.exe` replaces the PowerShell script as the way to install. The mod
+  is inside it; it downloads only the frame generation runtime and NVIDIA's files (official releases, pinned
+  SHA-256), backs up what it replaces, and has Install / Update / Uninstall buttons. It recognises and updates any
+  earlier version, however it was installed. The script stays available as `tools/Install-KCDSmoothFrames.ps1`.
+- Version shown in the menu is now the release version (was 0.2.0).
+- Rendering, frame generation and settings unchanged from v2.0.0.
+
 ## v2.0.2
 
 - The zip now includes `Install-NativeFG.ps1`: one download, one thing to run; everything else is downloaded

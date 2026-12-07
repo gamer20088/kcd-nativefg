@@ -7,10 +7,11 @@ hashes (pinned in `CMakeLists.txt` and `cmake/dlss-sdk-*.sha256`).
 |---|---|---|---|
 | MinHook | v1.3.3 | BSD 2-Clause | https://github.com/TsudaKageyu/minhook |
 | Dear ImGui | v1.91.5 | MIT | https://github.com/ocornut/imgui |
+| miniz (setup only) | 3.0.2 | MIT | https://github.com/richgel999/miniz |
 | NVIDIA DLSS SDK (NGX) | v310.9.1 | NVIDIA RTX SDKs license (`LICENSE.txt` in the SDK) | https://github.com/NVIDIA/DLSS |
 
 Downloaded by the installer at install time, never included in this repository or its releases (official sources,
-SHA-256 pinned in `tools/Install-NativeFG.ps1`):
+SHA-256 pinned in `installer/setup.cpp` and `tools/Install-KCDSmoothFrames.ps1`):
 
 | Component | Version | Author / license | Source |
 |---|---|---|---|

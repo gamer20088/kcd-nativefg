@@ -105,7 +105,7 @@ static DWORD WINAPI init_thread(LPVOID) {
     std::wstring dir = self_dir();
     g_state.mod_dir = dir;
     log_open(dir + L"kcd_clarity.log");
-    logf("kcd-clarity NativeFG %s, pid %lu", KC_VERSION, GetCurrentProcessId());
+    logf("KCD Smooth Frames %s (kcd-clarity), pid %lu", KC_VERSION, GetCurrentProcessId());
     if (g_dpi_error)
         logf("dpi: %s (error %lu)", g_dpi_result, g_dpi_error);
     else

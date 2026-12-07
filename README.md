@@ -1,4 +1,6 @@
-# KCD NativeFG
+# KCD Smooth Frames
+
+*Formerly KCD NativeFG.*
 
 Adds **DLSS**, **DLAA** and **frame generation** to **Kingdom Come: Deliverance** (the first game, DirectX 11), with
 an in-game menu on the **Delete** key.
@@ -25,21 +27,21 @@ Unofficial. Not affiliated with Warhorse Studios, Deep Silver or NVIDIA.
 ## Install
 
 1. Close the game.
-2. Download `Install-NativeFG.ps1` (or the zip, which contains it) from the [latest release](../../releases/latest).
-3. Right-click `Install-NativeFG.ps1` > **Run with PowerShell**, or in PowerShell in that folder:
-
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\Install-NativeFG.ps1
-   ```
-
-   That's the only thing you run: it finds the game and downloads **everything else automatically** (the mod, the
-   frame generation runtime and NVIDIA's files) from official sources, checks every file and backs up anything it
-   replaces. Nothing else to download or set up.
+2. Download **`KCD-Smooth-Frames-Setup.exe`** from the [latest release](../../releases/latest) and run it.
+3. It finds the game through Steam (or click **Browse**), then click **Install**. The mod is inside the setup; it
+   downloads only the frame generation runtime and NVIDIA's files from their official releases and checks each file
+   against a pinned SHA-256. Anything it replaces is backed up. No admin rights needed.
 4. Start the game, **restart it once** (the first start sets things up), then press **Delete**.
 
-**Update:** run it again with `-Action Update` (your settings are kept).
-**Uninstall:** `-Action Uninstall` (puts back exactly what was there before). `-Action Rollback` undoes the last
-install or update.
+**Update:** run the new version's setup and click **Update** (your settings are kept).
+**Uninstall:** run the setup and click **Uninstall**: the game folder goes back to exactly how it was.
+
+Windows may show "Windows protected your PC" for the setup because it is new and not code-signed: click
+**More info > Run anyway**. The setup is built from the source in [`installer/`](installer/), and its SHA-256 is in
+`SHA256SUMS.txt` on the release page.
+
+Prefer a script? `tools/Install-KCDSmoothFrames.ps1` does the same from PowerShell
+(`powershell -ExecutionPolicy Bypass -File .\Install-KCDSmoothFrames.ps1`).
 
 **Can't be combined with** other mods that use a `dinput8.dll` (Ultimate ASI Loader, the full KCD1 Clarity).
 
@@ -56,7 +58,8 @@ are not. Multiplier changes apply right away.
 
 ## Building
 
-Visual Studio 2022 (or Build Tools) with C++ x64. Run `build.cmd`; output `build\dinput8.dll`. How it works inside:
+Visual Studio 2022 (or Build Tools) with C++ x64. Run `build.cmd` (output `build\dinput8.dll`), then
+`installeruild.cmd` (output `installeruild\KCD-Smooth-Frames-Setup.exe`, with the DLL inside). How it works inside:
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Credits and licenses
@@ -68,7 +71,7 @@ Visual Studio 2022 (or Build Tools) with C++ x64. Run `build.cmd`; output `build
 - **NVIDIA**: DLSS, DLSS Frame Generation, Reflex and Streamline 2.14.16 (downloaded by the installer from NVIDIA's
   release), under NVIDIA's licenses.
 - [Dear ImGui](https://github.com/ocornut/imgui) (MIT), [MinHook](https://github.com/TsudaKageyu/minhook)
-  (BSD 2-Clause).
+  (BSD 2-Clause), [miniz](https://github.com/richgel999/miniz) (MIT, in the setup).
 
 Details: [THIRD_PARTY.md](THIRD_PARTY.md). Version history: [CHANGELOG.md](CHANGELOG.md).
 

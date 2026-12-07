@@ -687,7 +687,7 @@ static void draw_fps_corner() {
 
 static std::string key_name(UINT vk);
 
-// Launch hint: "Press <menu key> for KCD NativeFG" for a few seconds once the game draws, until the menu opens.
+// Launch hint: "Press <menu key> for KCD Smooth Frames" for a few seconds once the game draws, until the menu opens.
 static ULONGLONG g_hint_start;
 static bool g_hint_done;
 static float hint_alpha() {
@@ -723,7 +723,7 @@ static void draw_start_hint(float a) {
     ImGui::TextColored(col::kAccent, "%s", key_name(config().toggle_key).c_str());
     ImGui::PopFont();
     ImGui::SameLine();
-    ImGui::TextUnformatted("for KCD NativeFG");
+    ImGui::TextUnformatted("for KCD Smooth Frames");
     ImGui::End();
     ImGui::PopStyleVar(3);
 }
@@ -1146,7 +1146,7 @@ static void driver_panel(int hz) {
     ImGui::PopFont();
     ImGui::SameLine(0, 10 * s);
     pill("Read only", col::kMuted);
-    tooltip("What the NVIDIA driver applies to KingdomCome.exe this session. NativeFG reads these and never changes "
+    tooltip("What the NVIDIA driver applies to KingdomCome.exe this session. KCD Smooth Frames reads these and never changes "
             "them; set them in the NVIDIA app.");
 
     const Profile* p = current();
@@ -1329,7 +1329,7 @@ static void diagnostics() {
 }
 
 static void about() {
-    note(col::kText, "KCD NativeFG " KC_VERSION);
+    note(col::kText, "KCD Smooth Frames " KC_VERSION);
     note(col::kMuted, "Native motion vectors, DLAA, DLSS and frame generation for Kingdom Come: Deliverance.");
     ImGui::Dummy(ImVec2(0, 4 * g_ui_scale));
     note(col::kMuted, "Based on KCD1 Clarity by eonflux7 (MIT).");
@@ -1346,7 +1346,7 @@ static void page_advanced() {
     if (rows_begin("##keys")) {
         row("Menu key", "Opens and closes this window. Click, then press a key (Esc cancels).");
         key_button("menu_key", &config().toggle_key);
-        row("Launch hint", "Shows \"Press <menu key> for KCD NativeFG\" for a few seconds when the game starts.");
+        row("Launch hint", "Shows \"Press <menu key> for KCD Smooth Frames\" for a few seconds when the game starts.");
         toggle_setting("##start_hint", &config().start_hint);
         rows_end();
     }
@@ -1551,7 +1551,7 @@ static void draw_menu_window() {
                             ImVec2(0.5f, 0.5f));
     ImGui::PushStyleColor(ImGuiCol_TitleBg, col::kSide);
     ImGui::PushStyleColor(ImGuiCol_TitleBgActive, col::kSide);
-    ImGui::Begin("KCD NativeFG###main", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::Begin("KCD Smooth Frames###main", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
     ImGui::PopStyleColor(2);
 
     status_cards();

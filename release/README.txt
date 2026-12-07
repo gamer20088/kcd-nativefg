@@ -1,5 +1,5 @@
-KCD NativeFG
-============
+KCD Smooth Frames
+=================
 
 Adds DLSS, DLAA and frame generation to Kingdom Come: Deliverance (the first game,
 DirectX 11), with an in-game menu on the Delete key.
@@ -13,10 +13,12 @@ Requirements
 
 Install (recommended)
 ---------------------
-Close the game and run Install-NativeFG.ps1 from this folder (right-click > Run with
-PowerShell). It is the only thing you run: it downloads everything else automatically from
-official sources, checks every file, backs up what it replaces and installs.
-Start the game, restart it once, press Delete.
+Close the game and run KCD-Smooth-Frames-Setup.exe from this folder, then click Install.
+The mod is inside the setup; it downloads only the frame generation runtime and NVIDIA's
+files from their official releases, checks every file, backs up what it replaces and
+installs. Start the game, restart it once, press Delete.
+If Windows says "Windows protected your PC" (the setup is new and not code-signed), click
+More info > Run anyway.
 
 Install (manual)
 ----------------
@@ -37,14 +39,15 @@ KCD1 Clarity).
 
 Uninstall
 ---------
-Run the installer with -Action Uninstall, or delete dinput8.dll, kcd_clarity.ini and
+Run KCD-Smooth-Frames-Setup.exe and click Uninstall, or delete dinput8.dll, kcd_clarity.ini and
 kcd_clarity.log from Bin\Win64.
 
 Credits and licenses
 --------------------
-KCD NativeFG is MIT licensed and based on KCD1 Clarity (eonflux7). Frame generation runtime:
-RTX Encore 2.5.0 by SilyNoMeta (https://github.com/SilyNoMeta/rtx-encore), not included.
-NVIDIA DLSS, DLSS Frame Generation, Reflex and Streamline under NVIDIA's licenses; no NVIDIA
-files are included. Built with the NVIDIA DLSS SDK, Dear ImGui (MIT) and MinHook
-(BSD 2-Clause). License texts are in the licenses folder.
-Source and bug reports: https://github.com/gamer20088/kcd-nativefg
+KCD Smooth Frames (formerly KCD NativeFG) is MIT licensed and based on KCD1 Clarity
+(eonflux7). Frame generation runtime: RTX Encore 2.5.0 by SilyNoMeta
+(https://github.com/SilyNoMeta/rtx-encore), not included. NVIDIA DLSS, DLSS Frame Generation,
+Reflex and Streamline under NVIDIA's licenses; no NVIDIA files are included. Built with the
+NVIDIA DLSS SDK, Dear ImGui (MIT) and MinHook (BSD 2-Clause); the setup uses miniz (MIT).
+License texts are in the licenses folder.
+Source and bug reports: https://github.com/gamer20088/kcd-smooth-frames

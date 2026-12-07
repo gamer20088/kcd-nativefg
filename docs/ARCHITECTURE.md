@@ -1,12 +1,12 @@
-# KCD NativeFG: architecture
+# KCD Smooth Frames: architecture
 
-KCD NativeFG is a `dinput8.dll` proxy, loaded by the game's `WHGame.dll`. It hooks the game's Direct3D 11 renderer,
-replaces the temporal anti-aliasing resolve with NVIDIA DLSS or DLAA when selected, and drives a frame generation
-runtime (`version.dll`, version 2.5.0; credited in the README) as a hidden backend. The runtime runs DLSS Frame
+KCD Smooth Frames (formerly KCD NativeFG) is a `dinput8.dll` proxy, loaded by the game's `WHGame.dll`. It hooks the
+game's Direct3D 11 renderer, replaces the temporal anti-aliasing resolve with NVIDIA DLSS or DLAA when selected, and
+drives a frame generation runtime (`version.dll`, version 2.5.0; credited in the README) as a hidden backend. The runtime runs DLSS Frame
 Generation (DLSS-G) through NVIDIA Streamline on its own Direct3D 12 swap chain.
 
 ```
-KCD1 (D3D11) ──► dinput8.dll (KCD NativeFG)
+KCD1 (D3D11) ──► dinput8.dll (KCD Smooth Frames)
                    ├─ TAA resolve ──► DLSS / DLAA (NGX) with the game's motion vectors + depth ──► image on screen
                    │                     └─ same call ──► the runtime reads motion vectors + depth for DLSS-G
                    ├─ HUD-less image + UI alpha (shared D3D11/D3D12 textures) ──► DLSS-G UI recomposition
@@ -46,10 +46,10 @@ KCD1 (D3D11) ──► dinput8.dll (KCD NativeFG)
 
 ## The frame generation runtime as a hidden backend
 
-The runtime loads before KCD NativeFG and reads most of its settings at start, so KCD NativeFG keeps the ones it needs
+The runtime loads before KCD Smooth Frames and reads most of its settings at start, so KCD Smooth Frames keeps the ones it needs
 in `rtx-encore.jsonc` and checks them at every start; a change takes effect from the next start. Its menu module stays
 attached (on the DX11 route it provides the multiplier request) but has no key, its overlay and shortcuts are off,
-and its own upscaling is off so KCD NativeFG is the only DLSS/AA provider. Its 7-second start-up banner is
+and its own upscaling is off so KCD Smooth Frames is the only DLSS/AA provider. Its 7-second start-up banner is
 skipped by turning one conditional jump into an unconditional one in memory, after a byte check; the file on disk is
 not modified. `[ui] replace_encore_menu=0` gives the runtime its menu, key and shortcuts back.
 
@@ -68,3 +68,14 @@ not modified. `[ui] replace_encore_menu=0` gives the runtime its menu, key and s
 receives (`ngx probe:` lines), frame generation pauses and resumes, backend status, and a per-frame CPU
 breakdown every 1200 frames (`perf:`). The menu's **Advanced > Diagnostics** page shows GPU timing and backend state
 live. F10 saves the HUD-less image and the UI layers of the current frame as BMP files.
+
+## Setup (`installer/`)
+
+`KCD-Smooth-Frames-Setup.exe` is a small Win32 program (no scripts). `dinput8.dll` is embedded as a resource and
+checked against its SHA-256 at run time. It downloads the frame generation runtime and NVIDIA Streamline from their
+official GitHub releases with WinHTTP, checks each zip and each extracted file against pinned SHA-256 values
+(BCrypt), and writes files through a temporary file and an atomic rename. Replaced files go to
+`Bin\Win64\.kcd-encore	x\<time>\`, recorded in `.kcd-encore\manifest.json` (the same format as
+`tools/Install-KCDSmoothFrames.ps1`, so either tool can update or remove the other's install). Another mod's
+`dinput8.dll` or `version.dll` is only replaced after the user agrees; an older copy of this mod is updated in
+place. Command line for testing: `--status | --install | --uninstall | --rollback [--game <dir>] [--log <file>]`.

@@ -1,0 +1,33 @@
+#include <winres.h>
+
+1 RT_MANIFEST "@CMAKE_CURRENT_SOURCE_DIR@/setup.manifest"
+101 RCDATA "@MOD_DLL@"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+ PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "KCD Smooth Frames (open source, MIT)"
+            VALUE "FileDescription", "KCD Smooth Frames Setup"
+            VALUE "FileVersion", "@PROJECT_VERSION@"
+            VALUE "InternalName", "KCD-Smooth-Frames-Setup"
+            VALUE "LegalCopyright", "MIT license. Source: github.com/gamer20088/kcd-smooth-frames"
+            VALUE "OriginalFilename", "KCD-Smooth-Frames-Setup.exe"
+            VALUE "ProductName", "KCD Smooth Frames"
+            VALUE "ProductVersion", "@PROJECT_VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
